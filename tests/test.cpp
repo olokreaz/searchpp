@@ -78,6 +78,51 @@ int main(int argc, char **argv) {
   require(total.size() == 1, "total");
   require(!q.edges(total[0].id, Direction::Incoming, {"Writes"}).empty(), "writes");
   require(!q.edges(base[0].id, Direction::Incoming, {"Inherits"}).empty(), "inheritance");
+  auto flowFilter = EdgeFilter::forRelation(RelationKind::ValueFlow);
+  auto field = resolveSymbol(q, "demo::A::a");
+  auto setter = resolveSymbol(q, "demo::fooA") + ":param:0";
+  auto pointerSetter = resolveSymbol(q, "demo::fooAPtr") + ":param:0";
+  auto getter = resolveSymbol(q, "demo::A::GetA::return");
+  auto transformedGetter = resolveSymbol(q, "demo::A::GetTransformed::return");
+  auto ignored = resolveSymbol(q, "demo::fooIgnore") + ":param:0";
+  auto directFlow = q.path(setter, field, 8, flowFilter);
+  require(directFlow.size() == 4, "parameter -> cast -> field write -> field");
+  require(q.symbol(directFlow[1])->kind == "flow-cast", "cast kept in flow");
+  require(q.symbol(directFlow[2])->kind == "flow-field-write", "field write occurrence kept");
+  auto callFlow = q.path(pointerSetter, field, 16, flowFilter);
+  require(!callFlow.empty(), "cross-TU parameter -> transform -> field");
+  require(
+      std::any_of(callFlow.begin(), callFlow.end(),
+                  [&](const std::string &id) { return q.symbol(id)->kind == "flow-call-result"; }),
+      "call result occurrence kept");
+  auto getterFlow = q.path(field, getter, 8, flowFilter);
+  require(getterFlow.size() == 3 && q.symbol(getterFlow[1])->kind == "flow-field-read",
+          "field -> read occurrence -> getter return");
+  require(!q.path(field, transformedGetter, 16, flowFilter).empty(),
+          "field -> transform -> getter return");
+  auto setterResult = q.search(parseSymbolFilter("kind:flow-call-result scope:demo::fooAPtr"));
+  require(setterResult.size() == 1, "setter call result");
+  require(q.path(field, setterResult.front().id, 16, flowFilter).empty(),
+          "field read in getter must not return through another callsite");
+  require(q.path(ignored, field, 16, flowFilter).empty(),
+          "unused argument must not acquire invented result flow");
+  auto lambdaReturn = resolveSymbol(q, "demo::lambdaFlow::return");
+  auto lambdaInput = resolveSymbol(q, "demo::lambdaFlow") + ":param:0";
+  auto lambdaInputs = q.edges(lambdaReturn, Direction::Incoming, flowFilter);
+  require(lambdaInputs.size() == 1 &&
+              q.symbol(lambdaInputs.front().from)->kind == "flow-call-result",
+          "lambda body return must belong to lambda");
+  require(!q.path(lambdaInput, lambdaReturn, 12, flowFilter).empty(), "lambda value flow");
+  auto graph = q.subgraph(field, {}, 12, flowFilter);
+  require(graph.vertices.size() > 10 && graph.arcs.size() > 10, "actual graph slice");
+  auto transformFormal = resolveSymbol(q, "demo::transform") + ":param:0";
+  auto contexts =
+      std::count_if(graph.vertices.begin(), graph.vertices.end(), [&](const GraphVertex &vertex) {
+        return vertex.symbol.id == transformFormal && !vertex.callContext.empty();
+      });
+  require(contexts >= 2, "graph keeps different transform calls as different vertices");
+  require(q.subgraph(field, {}, 12, flowFilter, 2).truncated, "graph node limit");
+  require(q.search(parseSymbolFilter("kind:flow-cast")).size() > 0, "flow node query");
   auto edges = q.allEdges();
   for (const auto &edge : edges)
     require(q.symbol(edge.from).has_value() && q.symbol(edge.to).has_value(),
@@ -85,8 +130,9 @@ int main(int argc, char **argv) {
   auto containerEdges =
       q.edges(base[0].id, Direction::Incoming, EdgeFilter::forRelation(RelationKind::Contains));
   require(containerEdges.size() == 1, "shared header edge deduplication");
-  for (auto kind : {"Calls", "References", "Reads", "Writes", "Overrides", "Constructs", "Includes",
-                    "Contains", "PassesArgument", "Instantiates", "UsesType", "Initializes"}) {
+  for (auto kind :
+       {"Calls", "References", "Reads", "Writes", "Overrides", "Constructs", "Includes", "Contains",
+        "PassesArgument", "Instantiates", "UsesType", "Initializes", "ValueFlow"}) {
     bool found = false;
     for (auto &e : edges)
       if (e.kind == kind)

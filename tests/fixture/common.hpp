@@ -24,6 +24,16 @@ int overloaded(int);
 double overloaded(double);
 int invoke(Base &, int);
 int literal(const char *, double);
+struct A {
+  int a{};
+  int GetA() const;
+  int GetTransformed() const;
+};
+int transform(unsigned long long value);
+int ignoreValue(int value);
+void fooA(unsigned long long a, A &obj);
+void fooAPtr(unsigned a, A *obj);
+void fooIgnore(int a, A &obj);
 static int localHelper(int n) {
   return n + 1;
 }

@@ -8,6 +8,7 @@ struct SymbolFilter {
   size_t limit{100};
   std::string type;
   std::string scope;
+  bool includeFlow{};
 };
 struct EdgeFilter {
   std::string kind, argument;
@@ -29,6 +30,13 @@ struct EdgeFilter {
   }
 };
 enum class Direction { Outgoing, Incoming };
+struct FlowContext {
+  struct Frame {
+    std::string id, label;
+  };
+  std::vector<Frame> calls;
+};
+std::optional<FlowContext> advanceFlow(const FlowContext &, const Edge &, Direction);
 struct Visit {
   std::string id;
   size_t depth;
@@ -46,6 +54,8 @@ public:
                           const EdgeFilter & = {}) const;
   std::vector<std::string> path(const std::string &, const std::string &, size_t depth,
                                 const EdgeFilter & = {}) const;
+  GraphSlice subgraph(const std::string &, std::optional<Direction>, size_t depth,
+                      const EdgeFilter &, size_t maxNodes = 500) const;
   Stats stats() const {
     return storage_.stats();
   }

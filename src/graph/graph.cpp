@@ -30,6 +30,8 @@ std::string_view relationName(RelationKind kind) {
     return "PassesArgument";
   case RelationKind::Initializes:
     return "Initializes";
+  case RelationKind::ValueFlow:
+    return "ValueFlow";
   }
   throw std::invalid_argument("Unknown relation kind");
 }

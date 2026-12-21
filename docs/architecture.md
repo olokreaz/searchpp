@@ -60,3 +60,10 @@ Clang's devirtualization API resolves calls with known concrete object types. A 
 - The IPC module supplies JSON export (format version 1), with a future transport boundary. A daemon and a full declarative graph query parser are later extensions.
 
 Predefined and command-line macros with no physical definition are omitted from the macro symbol catalog. Their expanded AST and compilation-command configuration still participate in indexing and invalidation.
+
+## Value flow
+
+The indexer records declaration-level may-flow through explicit AST expression occurrences,
+cast operations, field stores/loads, actual/formal arguments and return slots. DOT subgraphs
+can be exported by the query/IPC modules, and TUI supports a value-flow relationship view.
+See [value-flow semantics and limits](value-flow.md).

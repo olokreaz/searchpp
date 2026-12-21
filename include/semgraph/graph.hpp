@@ -17,7 +17,8 @@ enum class RelationKind {
   Contains,
   Includes,
   PassesArgument,
-  Initializes
+  Initializes,
+  ValueFlow
 };
 std::string_view relationName(RelationKind kind);
 struct Position {
@@ -34,6 +35,21 @@ struct Edge {
   Position position;
   std::string context, type, arguments;
   bool potential{};
+};
+struct GraphVertex {
+  std::string id;
+  Symbol symbol;
+  std::vector<std::string> callContext;
+};
+struct GraphArc {
+  std::string from, to;
+  Edge relation;
+};
+struct GraphSlice {
+  std::string anchor;
+  std::vector<GraphVertex> vertices;
+  std::vector<GraphArc> arcs;
+  bool truncated{};
 };
 struct Dependency {
   std::string path, digest;

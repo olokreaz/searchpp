@@ -33,3 +33,22 @@ build/semgraph build/self.sqlite tui
 Eight TUs produced 2609 canonical symbols and 17538 unique relationships. With two workers the cold index took 26.768 seconds and peaked at approximately 947 MiB RSS. The unchanged reindex skipped all eight TUs in 0.159 seconds at approximately 35.5 MiB RSS. SQLite integrity checking succeeded and all recorded edge endpoints resolved to symbols.
 
 The synthetic workload and self-index illustrate the impact of compilation complexity. Their measurements reflect this particular machine, compiler, dependency set and worker count.
+
+## Value-flow index revision
+
+The same 100-TU workload after enabling expression-level value flow and context-aware
+graph slices, with four workers:
+
+| Workload | Wall time | Peak RSS |
+|---|---:|---:|
+| Cold index | 1.649 s | 64.9 MiB |
+| Unchanged index | 0.007 s | 34.6 MiB |
+| Shared-header edit | 1.257 s | 65.0 MiB |
+| 5290 adjacency queries | 0.439 s | 35.3 MiB (query process) |
+
+The cold index held 1344 canonical symbols and 5586 relations. Self-indexing the
+expanded project (10 TUs) took 32.954 seconds with two workers, produced 11134
+symbols and 48709 relations including 10269 ValueFlow edges. SQLite integrity checking
+succeeded, every edge endpoint resolved, and the unchanged run skipped all 10 TUs
+in 0.160 seconds. The earlier measurements describe the semantic index before this
+additional value-flow data.

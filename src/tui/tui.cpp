@@ -23,6 +23,14 @@ const Color base = Color::RGB(30, 30, 46), mantle = Color::RGB(24, 24, 37),
             teal = Color::RGB(148, 226, 213), yellow = Color::RGB(249, 226, 175);
 
 Color symbolColor(std::string_view kind) {
+  if (kind == "flow-return")
+    return mauve;
+  if (kind == "flow-cast")
+    return blue;
+  if (kind == "flow-field-write" || kind == "flow-field-read")
+    return peach;
+  if (kind.starts_with("flow-"))
+    return green;
   if (kind.find("method") != std::string_view::npos ||
       kind.find("function") != std::string_view::npos)
     return blue;
@@ -38,6 +46,8 @@ Color symbolColor(std::string_view kind) {
 Color edgeColor(const Edge &edge) {
   if (edge.potential)
     return yellow;
+  if (edge.kind == "ValueFlow")
+    return teal;
   if (edge.kind == "Writes" || edge.kind == "Initializes")
     return peach;
   if (edge.kind == "Calls" || edge.kind == "Constructs")
@@ -167,11 +177,17 @@ void runTui(const Query &query) {
     rows.clear();
     relations.clear();
     auto add = [&](auto &&self, const std::string &id, semgraph::Direction dir, int depth,
-                   const std::string &prefix, std::unordered_set<std::string> visited) -> void {
+                   const std::string &prefix, std::unordered_set<std::string> visited,
+                   const FlowContext &flowContext) -> void {
       if (depth > 8 || !visited.insert(id).second)
         return;
       size_t index = 0;
       for (auto &edge : matchingRelations(query, id, dir, relationFilter)) {
+        std::optional<FlowContext> nextFlow = flowContext;
+        if (relationFilter.edges.kind == "ValueFlow")
+          nextFlow = advanceFlow(flowContext, edge, dir);
+        if (!nextFlow)
+          continue;
         auto target = dir == semgraph::Direction::Incoming ? edge.from : edge.to;
         auto key = prefix + "/" + std::to_string(index++);
         auto symbol = query.symbol(target);
@@ -182,14 +198,14 @@ void runTui(const Query &query) {
                             "  " + name + (edge.potential ? "  ~" : ""));
         rows.push_back({edge, target, key, depth});
         if (expanded.contains(key))
-          self(self, target, dir, depth + 1, key, visited);
+          self(self, target, dir, depth + 1, key, visited, *nextFlow);
       }
     };
     if (!selectedId.empty()) {
       if (incoming)
-        add(add, selectedId, semgraph::Direction::Incoming, 0, "in", {});
+        add(add, selectedId, semgraph::Direction::Incoming, 0, "in", {}, {});
       if (outgoing)
-        add(add, selectedId, semgraph::Direction::Outgoing, 0, "out", {});
+        add(add, selectedId, semgraph::Direction::Outgoing, 0, "out", {}, {});
     }
     if (relations.empty())
       relations.push_back("No matching relations");
@@ -321,24 +337,26 @@ void runTui(const Query &query) {
                     text(run) | color(stats.lastRun && stats.lastRun->failed ? red : overlay),
                     separator() | color(surface)};
     if (help) {
-      layout.push_back(vbox(text(" Search") | color(mauve) | bold,
-                            text(" / in symbols: compute kind:instance-method file:a.cpp type:int"),
-                            text(" / in symbols: kind:parameter scope:demo::invoke"),
-                            text(" / in relations: Calls dir:in target:invoke "
-                                 "certainty:potential"),
-                            text(" / in relations: Calls arg:0=42   arg-text:0=expression   "
-                                 "arg-type:0=int"),
-                            text(" / in relations: Writes target-kind:field   PassesArgument "
-                                 "target-kind:parameter"),
-                            text(" Quotes group spaces: type:\"int (int)\". / Enter clears; Up "
-                                 "recalls last query."),
-                            text(" Navigation: j/k  gg/G  Ctrl+D/U  h/l  Tab  Enter  Ctrl+O"),
-                            text(" o opens occurrence at EDITOR / VISUAL; O opens symbol "
-                                 "declaration."),
-                            text(" p focuses source, d changes direction, r refreshes, + "
-                                 "loads more, q quits."),
-                            text(" ? or Esc closes help.") | color(overlay)) |
-                       bgcolor(surface) | border);
+      layout.push_back(
+          vbox(text(" Search") | color(mauve) | bold,
+               text(" / in symbols: compute kind:instance-method file:a.cpp type:int"),
+               text(" / in symbols: kind:parameter scope:demo::invoke"),
+               text(" / in relations: Calls dir:in target:invoke "
+                    "certainty:potential"),
+               text(" / in relations: Calls arg:0=42   arg-text:0=expression   "
+                    "arg-type:0=int"),
+               text(" / in relations: Writes target-kind:field   PassesArgument "
+                    "target-kind:parameter"),
+               text(" Quotes group spaces: type:\"int (int)\". / Enter clears; Up "
+                    "recalls last query."),
+               text(" Navigation: j/k  gg/G  Ctrl+D/U  h/l  Tab  Enter  Ctrl+O"),
+               text(" f toggles value flow around the selected symbol (inputs and outputs)."),
+               text(" o opens occurrence at EDITOR / VISUAL; O opens symbol "
+                    "declaration."),
+               text(" p focuses source, d changes direction, r refreshes, + "
+                    "loads more, q quits."),
+               text(" ? or Esc closes help.") | color(overlay)) |
+          bgcolor(surface) | border);
     }
     layout.push_back(panels | flex);
     layout.push_back(separator() | color(surface));
@@ -452,6 +470,18 @@ void runTui(const Query &query) {
       relationFilter.direction.reset();
       expanded.clear();
       rebuild();
+      return true;
+    }
+    if (event == Event::Character('f')) {
+      bool enabled = relationFilter.edges.kind == "ValueFlow";
+      relationSearch = enabled ? "" : "ValueFlow";
+      relationFilter = parseRelationFilter(relationSearch, relationFilter.edges.limit);
+      incoming = outgoing = true;
+      expanded.clear();
+      relation = 0;
+      sourceMode = false;
+      rebuild();
+      tree->TakeFocus();
       return true;
     }
     if (event == Event::Character('r') || event == Event::F5) {

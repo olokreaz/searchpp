@@ -57,6 +57,7 @@ class Collector : public IndexDataConsumer {
   std::unordered_map<std::string, std::string> paths;
   std::unordered_set<const Decl *> recorded;
   std::unordered_set<std::string> types;
+  std::unordered_set<std::string> flowNodes;
   const std::string &absolute(llvm::StringRef name) {
     auto key = name.str();
     auto it = paths.find(key);
@@ -166,6 +167,43 @@ public:
   }
   const LangOptions &lang() const {
     return ctx->getLangOpts();
+  }
+  std::string expressionText(const Expr *expr) {
+    auto text = Lexer::getSourceText(CharSourceRange::getTokenRange(expr->getSourceRange()),
+                                     ctx->getSourceManager(), ctx->getLangOpts());
+    return text.empty() ? expr->getStmtClassName() : llvm::json::fixUTF8(text);
+  }
+  std::string flowNode(const Decl *context, const Expr *expr, std::string kind, std::string name) {
+    auto p = pos(expr->getExprLoc());
+    if (p.file.empty())
+      return {};
+    auto end = pos(expr->getEndLoc());
+    auto source = owner(context, p);
+    auto type = expr->getType().getAsString();
+    auto key =
+        "flow:" + digestBytes(source + "|" + p.file + "|" + std::to_string(p.line) + ":" +
+                              std::to_string(p.column) + "|" + std::to_string(end.line) + ":" +
+                              std::to_string(end.column) + "|" + kind + "|" + type + "|" + name);
+    if (flowNodes.insert(key).second) {
+      unit.symbols.push_back({key, std::move(name), std::move(kind), std::move(type), p, false});
+      edge(source, key, RelationKind::Contains, p);
+    }
+    return key;
+  }
+  std::string returnSlot(const FunctionDecl *function) {
+    if (!function || function->getReturnType()->isVoidType())
+      return {};
+    auto ownerId = symbol(function);
+    if (ownerId.empty())
+      return {};
+    auto p = pos(function->getLocation());
+    auto key = "return:" + ownerId;
+    if (flowNodes.insert(key).second) {
+      unit.symbols.push_back({key, function->getQualifiedNameAsString() + "::return", "flow-return",
+                              function->getReturnType().getAsString(), p, false});
+      edge(ownerId, key, RelationKind::Contains, p);
+    }
+    return key;
   }
   template <class Call> std::string arguments(const Call *call, unsigned offset = 0) {
     llvm::json::Array list;
@@ -301,12 +339,225 @@ public:
       collector.include(loc, file->getName());
   }
 };
+// A declaration-level may-flow graph, with explicit expression and call-site nodes.
+class ValueFlowBuilder {
+  Collector &c;
+  std::unordered_map<const Expr *, std::string> values;
+
+  std::string node(const Expr *expr, const Decl *context, std::string kind,
+                   std::string label = {}) {
+    if (label.empty())
+      label = c.expressionText(expr);
+    return c.flowNode(context, expr, std::move(kind), std::move(label));
+  }
+
+  void link(const std::string &from, const std::string &to, const Expr *site, const Decl *context,
+            std::string operation, bool potential = false, std::string detail = {},
+            std::string callsite = {}, std::string callContext = {}) {
+    if (from.empty() || to.empty() || from == to)
+      return;
+    auto p = c.pos(site->getExprLoc());
+    llvm::json::Object metadata{{"operation", std::move(operation)},
+                                {"expression", c.expressionText(site)}};
+    if (!detail.empty())
+      metadata["detail"] = std::move(detail);
+    if (!callsite.empty()) {
+      metadata["callsite"] = std::move(callsite);
+      metadata["call_context"] = std::move(callContext);
+    }
+    c.edge(from, to, RelationKind::ValueFlow, p, site->getType().getAsString(),
+           llvm::formatv("{0}", llvm::json::Value(std::move(metadata))).str(), potential,
+           c.owner(context, p));
+  }
+
+  std::pair<std::string, std::string> callsite(const Expr *call, const Decl *context) {
+    auto p = c.pos(call->getExprLoc());
+    auto end = c.pos(call->getEndLoc());
+    auto key =
+        "call:" + digestBytes(c.owner(context, p) + "|" + p.file + ":" + std::to_string(p.line) +
+                              ":" + std::to_string(p.column) + ":" + std::to_string(end.line) +
+                              ":" + std::to_string(end.column) + "|" + c.expressionText(call));
+    auto *named = dyn_cast_or_null<NamedDecl>(context);
+    auto label = (named ? named->getQualifiedNameAsString() : std::string("file scope")) + " @ " +
+                 fs::path(p.file).filename().string() + ":" + std::to_string(p.line) + ":" +
+                 std::to_string(p.column);
+    return {std::move(key), std::move(label)};
+  }
+
+  void store(const Expr *lhs, const std::string &source, const Expr *site, const Decl *context) {
+    auto *destination = lhs->IgnoreParenImpCasts();
+    if (auto *reference = dyn_cast<DeclRefExpr>(destination)) {
+      link(source, c.symbol(reference->getDecl()), site, context, "assign");
+    } else if (auto *member = dyn_cast<MemberExpr>(destination)) {
+      auto receiver = c.expressionText(member->getBase());
+      auto write =
+          node(destination, context, "flow-field-write", "write " + c.expressionText(destination));
+      link(source, write, site, context, "assign", false, receiver);
+      link(write, c.symbol(member->getMemberDecl()), site, context, "field-store", true, receiver);
+    } else {
+      auto write =
+          node(destination, context, "flow-memory-write", "write " + c.expressionText(destination));
+      link(source, write, site, context, "indirect-store", true);
+    }
+  }
+
+  std::string expression(const Expr *expr, const Decl *context) {
+    if (auto *reference = dyn_cast<DeclRefExpr>(expr))
+      return c.symbol(reference->getDecl());
+    if (auto *member = dyn_cast<MemberExpr>(expr)) {
+      if (!isa<FieldDecl, VarDecl>(member->getMemberDecl()))
+        return c.symbol(member->getMemberDecl());
+      auto read = node(expr, context, "flow-field-read", "read " + c.expressionText(expr));
+      link(c.symbol(member->getMemberDecl()), read, expr, context, "field-load", true,
+           c.expressionText(member->getBase()));
+      return read;
+    }
+    if (auto *paren = dyn_cast<ParenExpr>(expr))
+      return value(paren->getSubExpr(), context);
+    if (auto *cleanups = dyn_cast<ExprWithCleanups>(expr))
+      return value(cleanups->getSubExpr(), context);
+    if (auto *temporary = dyn_cast<MaterializeTemporaryExpr>(expr))
+      return value(temporary->getSubExpr(), context);
+    if (auto *temporary = dyn_cast<CXXBindTemporaryExpr>(expr))
+      return value(temporary->getSubExpr(), context);
+    if (auto *arg = dyn_cast<CXXDefaultArgExpr>(expr))
+      return value(arg->getExpr(), context);
+    if (auto *init = dyn_cast<CXXDefaultInitExpr>(expr))
+      return value(init->getExpr(), context);
+    if (auto *cast = dyn_cast<CastExpr>(expr)) {
+      auto *operand = cast->getSubExpr();
+      auto conversion = cast->getCastKind();
+      // Reading a scalar lvalue is represented by its declaration or field-read node.
+      if (isa<ImplicitCastExpr>(cast) && (conversion == CK_LValueToRValue || conversion == CK_NoOp))
+        return value(operand, context);
+      // Clang can represent a written cast as a NoOp wrapping its actual conversion.
+      if (!isa<ImplicitCastExpr>(cast) && conversion == CK_NoOp)
+        if (auto *implicit = dyn_cast<ImplicitCastExpr>(operand);
+            implicit && implicit->getType() == cast->getType() &&
+            implicit->getCastKind() != CK_NoOp && implicit->getCastKind() != CK_LValueToRValue) {
+          conversion = implicit->getCastKind();
+          operand = implicit->getSubExpr();
+        }
+      auto input = value(operand, context);
+      auto output = node(expr, context, "flow-cast",
+                         std::string(CastExpr::getCastKindName(conversion)) + " → " +
+                             cast->getType().getAsString());
+      link(input, output, expr, context, "cast", false, operand->getType().getAsString());
+      return output;
+    }
+    if (auto *binary = dyn_cast<BinaryOperator>(expr)) {
+      auto rhs = value(binary->getRHS(), context);
+      if (binary->getOpcode() == BO_Comma)
+        return rhs;
+      if (binary->isAssignmentOp()) {
+        auto assigned = rhs;
+        if (binary->isCompoundAssignmentOp()) {
+          assigned = node(expr, context, "flow-operation");
+          link(value(binary->getLHS(), context), assigned, expr, context, "compound-left");
+          link(rhs, assigned, expr, context, "compound-right");
+        }
+        store(binary->getLHS(), assigned, expr, context);
+        return assigned;
+      }
+      auto output = node(expr, context, "flow-operation");
+      link(value(binary->getLHS(), context), output, expr, context, "operand-left", false,
+           binary->getOpcodeStr().str());
+      link(rhs, output, expr, context, "operand-right", false, binary->getOpcodeStr().str());
+      return output;
+    }
+    if (auto *conditional = dyn_cast<ConditionalOperator>(expr)) {
+      auto output = node(expr, context, "flow-operation");
+      link(value(conditional->getTrueExpr(), context), output, expr, context, "true-branch", true);
+      link(value(conditional->getFalseExpr(), context), output, expr, context, "false-branch",
+           true);
+      return output;
+    }
+    if (auto *unary = dyn_cast<UnaryOperator>(expr)) {
+      if (unary->getOpcode() == UO_AddrOf)
+        return node(expr, context, "flow-address");
+      if (unary->getOpcode() == UO_Deref)
+        return node(expr, context, "flow-memory-read");
+      auto output = node(expr, context, "flow-operation");
+      auto input = value(unary->getSubExpr(), context);
+      link(input, output, expr, context, "unary", false,
+           UnaryOperator::getOpcodeStr(unary->getOpcode()).str());
+      if (unary->isIncrementDecrementOp()) {
+        store(unary->getSubExpr(), output, expr, context);
+        if (unary->isPostfix())
+          return input;
+      }
+      return output;
+    }
+    if (isa<CallExpr>(expr))
+      return node(expr, context, "flow-call-result");
+    if (isa<CXXConstructExpr, InitListExpr>(expr))
+      return node(expr, context, "flow-construction");
+    if (isa<IntegerLiteral, FloatingLiteral, CharacterLiteral, CXXBoolLiteralExpr, StringLiteral,
+            CXXNullPtrLiteralExpr>(expr))
+      return node(expr, context, "flow-constant");
+    if (isa<ArraySubscriptExpr>(expr))
+      return node(expr, context, "flow-memory-read");
+    // Opaque expressions are visible, but their inputs are not guessed.
+    return node(expr, context, "flow-expression");
+  }
+
+public:
+  explicit ValueFlowBuilder(Collector &collector) : c(collector) {}
+
+  std::string value(const Expr *expr, const Decl *context) {
+    if (!expr || expr->getType().isNull() || expr->getType()->isVoidType() ||
+        c.system(expr->getExprLoc()))
+      return {};
+    if (auto it = values.find(expr); it != values.end())
+      return it->second;
+    auto result = expression(expr, context);
+    values.emplace(expr, result);
+    return result;
+  }
+
+  void initialize(const ValueDecl *destination, const Expr *init, const Decl *context) {
+    if (!init)
+      return;
+    auto source = value(init, context);
+    link(source, c.symbol(destination), init, context, "initialize", isa<FieldDecl>(destination));
+  }
+
+  void returned(const ReturnStmt *statement, const Decl *context) {
+    auto *function = dyn_cast_or_null<FunctionDecl>(context);
+    if (auto *expr = statement->getRetValue(); function && expr)
+      link(value(expr, context), c.returnSlot(function), expr, context, "return");
+  }
+
+  template <class Call>
+  void arguments(const Call *call, const FunctionDecl *target, const Decl *context,
+                 unsigned offset = 0) {
+    auto [site, label] = callsite(call, context);
+    for (unsigned i = 0; i + offset < call->getNumArgs() && i < target->getNumParams(); ++i) {
+      auto *arg = call->getArg(i + offset);
+      // Formal parameters summarize all callers; the boundary is a may-flow.
+      link(value(arg, context), c.symbol(target->getParamDecl(i)), arg, context, "argument", true,
+           std::to_string(i) + " → " + target->getQualifiedNameAsString(), site, label);
+    }
+  }
+
+  void callResult(const CallExpr *call, const FunctionDecl *target, const Decl *context) {
+    if (!call->getType()->isVoidType()) {
+      auto [site, label] = callsite(call, context);
+      link(c.returnSlot(target), value(call, context), call, context, "call-result", true,
+           target->getQualifiedNameAsString(), site, label);
+    }
+  }
+};
 class Visitor : public RecursiveASTVisitor<Visitor> {
   Collector &c;
+  ValueFlowBuilder flow;
   const Decl *context{};
+  std::unordered_map<const Stmt *, const FunctionDecl *> lambdaBodies;
+  std::vector<std::pair<const Stmt *, const Decl *>> lambdaContexts;
   template <class Call>
   void passArguments(const Call *call, const FunctionDecl *target, const std::string &from,
                      const Position &p, bool potential, unsigned offset = 0) {
+    flow.arguments(call, target, context, offset);
     for (unsigned i = 0; i + offset < call->getNumArgs() && i < target->getNumParams(); ++i) {
       auto *arg = call->getArg(i + offset);
       auto source = from;
@@ -318,8 +569,26 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
   }
 
 public:
-  explicit Visitor(Collector &collector) : c(collector) {}
+  explicit Visitor(Collector &collector) : c(collector), flow(collector) {}
   bool shouldVisitTemplateInstantiations() const {
+    return true;
+  }
+  bool VisitLambdaExpr(LambdaExpr *lambda) {
+    lambdaBodies.emplace(lambda->getBody(), lambda->getCallOperator());
+    return true;
+  }
+  bool dataTraverseStmtPre(Stmt *statement) {
+    if (auto it = lambdaBodies.find(statement); it != lambdaBodies.end()) {
+      lambdaContexts.emplace_back(statement, context);
+      context = it->second;
+    }
+    return true;
+  }
+  bool dataTraverseStmtPost(Stmt *statement) {
+    if (!lambdaContexts.empty() && lambdaContexts.back().first == statement) {
+      context = lambdaContexts.back().second;
+      lambdaContexts.pop_back();
+    }
     return true;
   }
   bool TraverseDecl(Decl *d) {
@@ -380,6 +649,7 @@ public:
               c.edge(from, c.symbol(candidate), RelationKind::Calls, p,
                      call->getType().getAsString(), args, true);
               passArguments(call, candidate, from, p, true);
+              flow.callResult(call, candidate, context);
             }
         }
       }
@@ -389,8 +659,10 @@ public:
     c.edge(from, dest, RelationKind::Calls, p, call->getType().getAsString(), args, potential);
     if (target && target->getPrimaryTemplate())
       c.edge(dest, c.symbol(target->getPrimaryTemplate()), RelationKind::Instantiates, p);
-    if (target)
+    if (target) {
       passArguments(call, target, from, p, potential, argumentOffset);
+      flow.callResult(call, target, context);
+    }
     return true;
   }
   bool VisitVarDecl(VarDecl *d) {
@@ -398,6 +670,7 @@ public:
       auto p = c.pos(d->getLocation());
       c.edge(c.owner(Decl::castFromDeclContext(d->getDeclContext()), p), c.symbol(d),
              RelationKind::Initializes, p, d->getType().getAsString());
+      flow.initialize(d, d->getInit(), context);
     }
     return true;
   }
@@ -406,6 +679,7 @@ public:
       auto p = c.pos(d->getLocation());
       c.edge(c.owner(Decl::castFromDeclContext(d->getDeclContext()), p), c.symbol(d),
              RelationKind::Initializes, p, d->getType().getAsString());
+      flow.initialize(d, d->getInClassInitializer(), context);
     }
     return true;
   }
@@ -415,11 +689,26 @@ public:
         auto *member = initializer->getMember();
         c.edge(c.symbol(d), c.symbol(member), RelationKind::Initializes,
                c.pos(initializer->getSourceLocation()), member->getType().getAsString());
+        flow.initialize(member, initializer->getInit(), context);
       }
     return true;
   }
   bool VisitValueDecl(ValueDecl *d) {
     c.typeUse(d, d->getType());
+    return true;
+  }
+  bool VisitBinaryOperator(BinaryOperator *expr) {
+    if (expr->isAssignmentOp())
+      flow.value(expr, context);
+    return true;
+  }
+  bool VisitUnaryOperator(UnaryOperator *expr) {
+    if (expr->isIncrementDecrementOp())
+      flow.value(expr, context);
+    return true;
+  }
+  bool VisitReturnStmt(ReturnStmt *statement) {
+    flow.returned(statement, context);
     return true;
   }
   bool VisitClassTemplateSpecializationDecl(ClassTemplateSpecializationDecl *d) {
@@ -542,7 +831,7 @@ Progress indexProject(Storage &db, const std::string &filename, unsigned jobs,
     for (auto &arg : cmd.CommandLine)
       argv.push_back(arg);
     auto command = llvm::formatv("{0}", llvm::json::Value(std::move(argv))).str();
-    auto id = digestBytes("semgraph-v2\n" + file + "\n" + cmd.Directory + "\n" + command);
+    auto id = digestBytes("semgraph-v4\n" + file + "\n" + cmd.Directory + "\n" + command);
     if (!seen.insert(id).second)
       continue;
     activeFiles.insert(file);

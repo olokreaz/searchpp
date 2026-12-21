@@ -1,6 +1,7 @@
 #include "semgraph/query.hpp"
 #include <algorithm>
 #include <limits>
+#include <llvm/Support/JSON.h>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -18,7 +19,68 @@ Edge readEdge(Statement &s) {
   return {s.str(0), s.str(1), s.str(2), {s.str(3), int(s.integer(4)), int(s.integer(5))},
           s.str(6), s.str(7), s.str(8), bool(s.integer(9))};
 }
+struct TraversalState {
+  std::string id;
+  size_t depth{};
+  FlowContext flow;
+};
+std::string stateKey(const TraversalState &state) {
+  std::string key = std::to_string(state.id.size()) + ":" + state.id;
+  for (const auto &call : state.flow.calls)
+    key += "|" + call.id;
+  return key;
+}
+std::string vertexKey(const TraversalState &state) {
+  if (state.flow.calls.empty())
+    return state.id;
+  return "flow-context:" + digestBytes(stateKey(state));
+}
+std::optional<TraversalState> advance(const TraversalState &current, const Edge &edge,
+                                      Direction dir, bool balanceCalls) {
+  TraversalState next{dir == Direction::Outgoing ? edge.to : edge.from, current.depth + 1,
+                      current.flow};
+  if (balanceCalls) {
+    auto context = advanceFlow(current.flow, edge, dir);
+    if (!context)
+      return {};
+    next.flow = std::move(*context);
+  }
+  return next;
+}
 } // namespace
+std::optional<FlowContext> advanceFlow(const FlowContext &current, const Edge &edge,
+                                       Direction dir) {
+  auto next = current;
+  if (edge.kind != "ValueFlow")
+    return next;
+  auto metadata = llvm::json::parse(edge.arguments);
+  if (!metadata) {
+    llvm::consumeError(metadata.takeError());
+    return next;
+  }
+  auto *object = metadata->getAsObject();
+  if (!object)
+    return next;
+  auto operation = object->getString("operation");
+  if (!operation)
+    return next;
+  // A declaration-level field aliases every instance, so crossing it loses call context.
+  if (*operation == "field-store" || *operation == "field-load" ||
+      (*operation == "initialize" && edge.potential))
+    next.calls.clear();
+  auto site = object->getString("callsite");
+  if (!site || (*operation != "argument" && *operation != "call-result"))
+    return next;
+  bool enter = dir == Direction::Outgoing ? *operation == "argument" : *operation == "call-result";
+  if (enter)
+    next.calls.push_back({site->str(), object->getString("call_context").value_or(*site).str()});
+  else if (!next.calls.empty()) {
+    if (next.calls.back().id != *site)
+      return {};
+    next.calls.pop_back();
+  }
+  return next;
+}
 std::vector<Symbol> Query::search(const SymbolFilter &f) const {
   auto chars = std::count_if(f.text.begin(), f.text.end(),
                              [](unsigned char c) { return (c & 0xc0) != 0x80; });
@@ -31,6 +93,7 @@ std::vector<Symbol> Query::search(const SymbolFilter &f) const {
          "AND (?='' OR EXISTS (SELECT 1 FROM graph_edges g JOIN symbol_catalog parent ON "
          "parent.id=g.src "
          "WHERE g.dst=symbol_catalog.id AND g.kind='Contains' AND instr(parent.name,?)>0)) "
+         "AND (? OR kind NOT LIKE 'flow-%' OR ? LIKE 'flow-%') "
          "ORDER BY name,id LIMIT ?";
   Statement s(storage_.db(), sql);
   std::string pattern;
@@ -51,7 +114,9 @@ std::vector<Symbol> Query::search(const SymbolFilter &f) const {
   s.bind(5, f.type);
   s.bind(6, f.scope);
   s.bind(7, f.scope);
-  s.bind(8, f.limit ? static_cast<long long>(f.limit) : -1LL);
+  s.bind(8, f.includeFlow);
+  s.bind(9, f.kind);
+  s.bind(10, f.limit ? static_cast<long long>(f.limit) : -1LL);
   std::vector<Symbol> out;
   while (s.step())
     out.push_back(readSymbol(s));
@@ -155,15 +220,19 @@ std::vector<Visit> Query::walk(const std::string &start, Direction dir, size_t d
     if (!symbol(start))
       return;
     out.push_back({start, 0});
-    std::unordered_set<std::string> seen{start};
-    for (size_t i = 0; i < out.size(); ++i) {
-      auto node = out[i];
+    std::vector<TraversalState> queue{{start, 0, {}}};
+    std::unordered_set<std::string> seen{stateKey(queue.front())}, symbols{start};
+    for (size_t i = 0; i < queue.size(); ++i) {
+      auto node = queue[i];
       if (node.depth >= depth)
         continue;
       for (auto &edge : edges(node.id, dir, f)) {
-        auto id = dir == Direction::Outgoing ? edge.to : edge.from;
-        if (seen.insert(id).second)
-          out.push_back({id, node.depth + 1});
+        auto next = advance(node, edge, dir, f.kind == "ValueFlow");
+        if (next && seen.insert(stateKey(*next)).second) {
+          if (symbols.insert(next->id).second)
+            out.push_back({next->id, next->depth});
+          queue.push_back(std::move(*next));
+        }
       }
     }
   });
@@ -175,24 +244,94 @@ std::vector<std::string> Query::path(const std::string &start, const std::string
   readSnapshot([&] {
     if (!symbol(start) || !symbol(goal))
       return;
-    std::vector<Visit> queue{{start, 0}};
-    std::unordered_map<std::string, std::string> previous{{start, ""}};
+    std::vector<TraversalState> queue{{start, 0, {}}};
+    constexpr size_t noParent = std::numeric_limits<size_t>::max();
+    std::vector<size_t> previous{noParent};
+    std::unordered_set<std::string> seen{stateKey(queue.front())};
     for (size_t i = 0; i < queue.size(); ++i) {
       auto node = queue[i];
       if (node.id == goal) {
-        for (auto id = goal; !id.empty(); id = previous.at(id))
-          result.push_back(id);
+        for (auto at = i; at != noParent; at = previous[at])
+          result.push_back(queue[at].id);
         std::reverse(result.begin(), result.end());
         return;
       }
       if (node.depth >= depth)
         continue;
-      for (auto &edge : edges(node.id, Direction::Outgoing, f))
-        if (previous.emplace(edge.to, node.id).second)
-          queue.push_back({edge.to, node.depth + 1});
+      for (auto &edge : edges(node.id, Direction::Outgoing, f)) {
+        auto next = advance(node, edge, Direction::Outgoing, f.kind == "ValueFlow");
+        if (next && seen.insert(stateKey(*next)).second) {
+          previous.push_back(i);
+          queue.push_back(std::move(*next));
+        }
+      }
     }
   });
   return result;
+}
+GraphSlice Query::subgraph(const std::string &start, std::optional<Direction> direction,
+                           size_t depth, const EdgeFilter &filter, size_t maxNodes) const {
+  GraphSlice graph;
+  graph.anchor = start;
+  readSnapshot([&] {
+    auto root = symbol(start);
+    if (!root)
+      return;
+    graph.vertices.push_back({start, *root, {}});
+    std::unordered_set<std::string> included{start};
+    auto addDirection = [&](Direction dir) {
+      std::vector<TraversalState> queue{{start, 0, {}}};
+      std::unordered_set<std::string> visited{stateKey(queue.front())};
+      for (size_t i = 0; i < queue.size(); ++i) {
+        auto current = queue[i];
+        auto currentKey = vertexKey(current);
+        if (current.depth >= depth)
+          continue;
+        for (auto &edge : edges(current.id, dir, filter)) {
+          auto next = advance(current, edge, dir, filter.kind == "ValueFlow");
+          if (!next)
+            continue;
+          auto nextKey = vertexKey(*next);
+          if (!included.contains(nextKey)) {
+            if (maxNodes && included.size() >= maxNodes) {
+              graph.truncated = true;
+              continue;
+            }
+            auto neighbor = symbol(next->id);
+            if (!neighbor)
+              continue;
+            included.insert(nextKey);
+            std::vector<std::string> frames;
+            for (auto &frame : next->flow.calls)
+              frames.push_back(frame.label);
+            graph.vertices.push_back({nextKey, std::move(*neighbor), std::move(frames)});
+          }
+          if (dir == Direction::Outgoing)
+            graph.arcs.push_back({currentKey, nextKey, std::move(edge)});
+          else
+            graph.arcs.push_back({nextKey, currentKey, std::move(edge)});
+          if (visited.insert(stateKey(*next)).second)
+            queue.push_back(std::move(*next));
+        }
+      }
+    };
+    if (!direction || *direction == Direction::Incoming)
+      addDirection(Direction::Incoming);
+    if (!direction || *direction == Direction::Outgoing)
+      addDirection(Direction::Outgoing);
+  });
+  auto key = [](const GraphArc &arc) {
+    const auto &edge = arc.relation;
+    return std::tie(arc.from, arc.to, edge.kind, edge.position.file, edge.position.line,
+                    edge.position.column, edge.context, edge.type, edge.arguments, edge.potential);
+  };
+  std::sort(graph.arcs.begin(), graph.arcs.end(),
+            [&](const GraphArc &a, const GraphArc &b) { return key(a) < key(b); });
+  graph.arcs.erase(
+      std::unique(graph.arcs.begin(), graph.arcs.end(),
+                  [&](const GraphArc &a, const GraphArc &b) { return key(a) == key(b); }),
+      graph.arcs.end());
+  return graph;
 }
 std::vector<Symbol> Query::allSymbols() const {
   std::vector<Symbol> out;

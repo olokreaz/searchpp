@@ -50,7 +50,11 @@ SymbolFilter parseSymbolFilter(std::string_view text, size_t limit) {
       filter.type = value;
     else if (key == "scope")
       filter.scope = value;
-    else if (key == "limit")
+    else if (key == "flow") {
+      if (value != "true" && value != "false")
+        throw std::invalid_argument("flow must be true or false");
+      filter.includeFlow = value == "true";
+    } else if (key == "limit")
       filter.limit = number(value);
     else
       throw std::invalid_argument("Unknown symbol filter: " + key);
@@ -114,7 +118,7 @@ RelationFilter parseRelationFilter(std::string_view text, size_t limit) {
     filter.edges.kind = "Calls";
   if (!filter.edges.kind.empty()) {
     bool found = false;
-    for (int i = 0; i <= static_cast<int>(RelationKind::Initializes); ++i) {
+    for (int i = 0; i <= static_cast<int>(RelationKind::ValueFlow); ++i) {
       auto name = relationName(static_cast<RelationKind>(i));
       if (llvm::StringRef(filter.edges.kind).equals_insensitive(name)) {
         filter.edges.kind = name;
@@ -131,7 +135,7 @@ RelationFilter parseRelationFilter(std::string_view text, size_t limit) {
 std::string resolveSymbol(const Query &query, const std::string &nameOrId) {
   if (query.symbol(nameOrId))
     return nameOrId;
-  auto candidates = query.search({.text = nameOrId, .limit = 0});
+  auto candidates = query.search({.text = nameOrId, .limit = 0, .includeFlow = true});
   std::erase_if(candidates, [&](const Symbol &s) { return s.name != nameOrId; });
   if (candidates.size() == 1)
     return candidates.front().id;

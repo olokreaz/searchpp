@@ -92,6 +92,17 @@ Run `build/semgraph project.sqlite tui`. The dark Catppuccin Mocha palette disti
 
 The active relation anchor and direction are shown above the relationship tree. Search with `/` in that pane to filter its relationships using the same expression as the CLI; `of:` is optional there.
 
+## Value-flow graphs
+
+Trace values through assignments, field reads and writes, casts, computed expressions, arguments and function returns. Reindex after upgrading the indexer, then use:
+
+```sh
+build/semgraph project.sqlite flow 'demo::A::a' both 10 dot > a-flow.dot
+dot -Tsvg a-flow.dot -o a-flow.svg
+```
+
+In the TUI, select a field and press `f` to toggle the value-flow tree. The DOT export shows the actual graph with source positions and potential edges. See [value-flow model and examples](docs/value-flow.md).
+
 ## C++ query API
 
 Link the CMake target `query`. The graph model lives in `include/semgraph/graph.hpp`.

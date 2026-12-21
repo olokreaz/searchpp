@@ -9,6 +9,7 @@
 #include <sstream>
 #include <sys/resource.h>
 #include <thread>
+#include <unordered_map>
 using namespace semgraph;
 int main(int argc, char **argv) try {
   if (argc < 3) {
@@ -21,6 +22,7 @@ int main(int argc, char **argv) try {
                  "[constant|text|type]\n"
               << "       semgraph DB walk ID in|out DEPTH [kind]\n"
               << "       semgraph DB path FROM TO DEPTH [kind]\n"
+              << "       semgraph DB flow SYMBOL [in|out|both] [depth] [text|dot] [max-nodes]\n"
               << "       semgraph DB stats|export|tui|bench\n";
     return 1;
   }
@@ -104,6 +106,35 @@ int main(int argc, char **argv) try {
     } else {
       throw std::invalid_argument("Query context must be symbols or relations");
     }
+  } else if (cmd == "flow" && argc >= 4) {
+    auto anchor = resolveSymbol(q, arg(3));
+    std::optional<Direction> dir;
+    if (argc > 4 && arg(4) != "both")
+      dir = direction(4);
+    auto graph = q.subgraph(anchor, dir, argc > 5 ? std::stoul(arg(5)) : 8,
+                            EdgeFilter::forRelation(RelationKind::ValueFlow),
+                            argc > 7 ? std::stoul(arg(7)) : 500);
+    if (arg(6) == "dot") {
+      exportDot(graph, std::cout);
+    } else if (arg(6).empty() || arg(6) == "text") {
+      std::cout << "Value flow: " << q.symbol(anchor)->name << " · " << graph.vertices.size()
+                << " nodes · " << graph.arcs.size() << " edges"
+                << (graph.truncated ? " (node limit reached)" : "") << '\n';
+      std::unordered_map<std::string, std::string> labels;
+      for (const auto &vertex : graph.vertices) {
+        auto label = vertex.symbol.name;
+        if (!vertex.callContext.empty())
+          label += " [via " + vertex.callContext.back() + "]";
+        labels.emplace(vertex.id, std::move(label));
+      }
+      for (const auto &arc : graph.arcs) {
+        const auto &edge = arc.relation;
+        std::cout << labels.at(arc.from) << " -> " << labels.at(arc.to)
+                  << (edge.potential ? " [potential] " : " [exact] ") << edge.arguments << '\t'
+                  << edge.position.file << ':' << edge.position.line << '\n';
+      }
+    } else
+      throw std::invalid_argument("Flow format must be text or dot");
   } else if (cmd == "search") {
     for (auto &s : q.search({arg(3), arg(4), arg(5), argc > 6 ? std::stoul(arg(6)) : 100}))
       std::cout << s.id << '\t' << s.kind << '\t' << s.name << '\t' << s.position.file << ':'
@@ -123,7 +154,8 @@ int main(int argc, char **argv) try {
     for (auto &v : q.walk(arg(3), direction(4), std::stoul(arg(5)), {arg(6)}))
       std::cout << v.depth << '\t' << v.id << '\n';
   } else if (cmd == "path" && argc >= 6) {
-    for (auto &id : q.path(arg(3), arg(4), std::stoul(arg(5)), {arg(6)}))
+    for (auto &id :
+         q.path(resolveSymbol(q, arg(3)), resolveSymbol(q, arg(4)), std::stoul(arg(5)), {arg(6)}))
       std::cout << id << '\n';
   } else if (cmd == "stats")
     printStats();
