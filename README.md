@@ -59,16 +59,38 @@ The `calls` command matches a zero-based argument index by evaluated constant, e
 
 Identifiers derive from Clang USRs. Locals and internal-linkage symbols are qualified with location/TU information where necessary. Parameters are identified by their owning function and ordinal.
 
+## Named query filters
+
+Use the same filter expressions in the CLI and the TUI. The CLI has two explicit contexts, symbols and relations. Values containing spaces can be quoted inside the expression.
+
+```sh
+build/semgraph project.sqlite query symbols 'compute kind:instance-method file:a.cpp type:int'
+build/semgraph project.sqlite query symbols 'kind:parameter scope:demo::invoke'
+build/semgraph project.sqlite query symbols 'kind:field type:int'
+build/semgraph project.sqlite query relations 'of:demo::Derived::compute Calls dir:in certainty:potential'
+build/semgraph project.sqlite query relations 'of:main Calls dir:out arg:0=42 arg-type:0=int target-kind:function'
+```
+
+Symbol filters combine a name substring, `kind:`, `file:`, `type:`, `scope:` (direct containing symbol) and `limit:`. Relation filters combine the relation kind, `of:` (anchor symbol), `dir:in|out|both`, `certainty:exact|potential|any`, `target:`, `target-kind:`, `target-type:`, `context:`, `file:`, `limit:` and zero-based arguments `arg:INDEX=VALUE`, `arg-text:INDEX=TEXT`, `arg-type:INDEX=TYPE`. Repeated argument filters are combined with AND. Target filters apply to the other endpoint relative to the anchor; context filters match the enclosing semantic context. Names with overloads require a symbol ID; the CLI lists matching IDs for ambiguous anchors.
+
 ## Interactive interface
 
-Run `build/semgraph project.sqlite tui`.
+Run `build/semgraph project.sqlite tui`. The dark Catppuccin Mocha palette distinguishes symbol kinds, exact/potential relations and the focused pane.
 
-- Search by name and optional exact kind or file substring.
-- Select a symbol and inspect physical locations, types and relationship occurrences.
-- Filter the relationship tree by kind (for example `Calls`, `Inherits`, `Writes`).
-- Tab changes focus, arrows select, Space expands a relation, Enter navigates to its symbol.
-- F2 cycles incoming/outgoing/both, F3 returns to the previous symbol, F4 loads more results, F5 refreshes the database and source preview.
-- Page Up/Down scrolls the source, Esc exits.
+| Key | Action |
+|---|---|
+| `/` | Search the focused symbol or relation pane. Enter applies, Esc cancels, Up recalls the previous query. |
+| `j/k`, arrows, `n/N` | Select next/previous result. |
+| `gg/G`, Ctrl+D/U | First/last result, page down/up. |
+| `h/l`, Tab | Change pane, collapse/expand relation tree or navigate its parent/child. |
+| Enter, Space | Follow relation, toggle expansion. |
+| Ctrl+O | Return to previous symbol. |
+| `o/O` | Open source occurrence or symbol declaration in VISUAL, EDITOR, or vi. Vim/Neovim, Nano, Emacs and Code receive the source position. |
+| `p` | Focus source preview; j/k and Ctrl+D/U scroll it. |
+| `d`, `r`, `+` | Change relation direction, refresh, load more results. |
+| `?`, F1, `q` | Help, quit. |
+
+The active relation anchor and direction are shown above the relationship tree. Search with `/` in that pane to filter its relationships using the same expression as the CLI; `of:` is optional there.
 
 ## C++ query API
 

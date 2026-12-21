@@ -1,3 +1,4 @@
+#include "semgraph/filter.hpp"
 #include "semgraph/indexer.hpp"
 #include "semgraph/query.hpp"
 #include <algorithm>
@@ -47,6 +48,31 @@ int main(int argc, char **argv) {
   require(base.size() == 1, "dedup Base");
   auto over = q.search({"demo::overloaded"});
   require(over.size() == 2, "overloads");
+  auto selectedMethod =
+      q.search(parseSymbolFilter("compute kind:instance-method file:a.cpp type:\"int (int)\""));
+  require(selectedMethod.size() == 1 && selectedMethod[0].name == "demo::Derived::compute",
+          "named symbol filters");
+  auto parameters = q.search(parseSymbolFilter("kind:parameter scope:demo::invoke type:int"));
+  require(parameters.size() == 1 && parameters[0].name == "n", "parameter owner context");
+  auto fields = q.search(parseSymbolFilter("kind:field type:int"));
+  require(!fields.empty(), "field query");
+  auto relationQuery =
+      parseRelationFilter("of:main calls dir:out arg:0=42 arg-type:0=int certainty:potential "
+                          "target-kind:function target:overloaded context:main");
+  auto matching = matchingRelations(q, resolveSymbol(q, relationQuery.anchor), Direction::Outgoing,
+                                    relationQuery);
+  require(matching.size() == 1, "combined named relation filters");
+  require(matchingRelations(q, resolveSymbol(q, relationQuery.anchor), Direction::Incoming,
+                            relationQuery)
+              .empty(),
+          "relation direction context");
+  bool ambiguous = false;
+  try {
+    resolveSymbol(q, "demo::overloaded");
+  } catch (const std::invalid_argument &) {
+    ambiguous = true;
+  }
+  require(ambiguous, "ambiguous overload requires an ID");
   require(q.search({"demo::localHelper"}).size() == 2, "TU-local linkage");
   auto total = q.search({"demo::total"});
   require(total.size() == 1, "total");

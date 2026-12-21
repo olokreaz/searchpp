@@ -1,9 +1,12 @@
+#include "semgraph/filter.hpp"
 #include "semgraph/indexer.hpp"
 #include "semgraph/ipc.hpp"
 #include "semgraph/query.hpp"
 #include "semgraph/tui.hpp"
 #include <chrono>
+#include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <sys/resource.h>
 #include <thread>
 using namespace semgraph;
@@ -11,8 +14,11 @@ int main(int argc, char **argv) try {
   if (argc < 3) {
     std::cerr << "Usage: semgraph DB index compile_commands.json [jobs]\n"
               << "       semgraph DB search [text] [kind] [file] [limit]\n"
+              << "       semgraph DB query symbols [expression]\n"
+              << "       semgraph DB query relations of:NAME [expression]\n"
               << "       semgraph DB edges ID in|out [kind] [argument]\n"
-              << "       semgraph DB calls ID in|out ARG_INDEX VALUE [constant|text|type]\n"
+              << "       semgraph DB calls ID in|out ARG_INDEX VALUE "
+                 "[constant|text|type]\n"
               << "       semgraph DB walk ID in|out DEPTH [kind]\n"
               << "       semgraph DB path FROM TO DEPTH [kind]\n"
               << "       semgraph DB stats|export|tui|bench\n";
@@ -60,7 +66,45 @@ int main(int argc, char **argv) try {
     printStats();
     return p.failed ? 2 : 0;
   }
-  if (cmd == "search") {
+  if (cmd == "query" && argc >= 4) {
+    std::string expression = arg(4);
+    if (argc > 5) {
+      std::ostringstream stream;
+      for (int i = 4; i < argc; ++i)
+        stream << std::quoted(arg(i)) << ' ';
+      expression = stream.str();
+    }
+    if (arg(3) == "symbols") {
+      std::cout << "ID\tKind\tName\tType\tLocation\n";
+      for (auto &s : q.search(parseSymbolFilter(expression)))
+        std::cout << s.id << '\t' << s.kind << '\t' << s.name << '\t' << s.type << '\t'
+                  << s.position.file << ':' << s.position.line << '\n';
+    } else if (arg(3) == "relations") {
+      auto filter = parseRelationFilter(expression);
+      if (filter.anchor.empty())
+        throw std::invalid_argument("Relation query requires of:SYMBOL_NAME or of:SYMBOL_ID");
+      auto id = resolveSymbol(q, filter.anchor);
+      auto anchor = q.symbol(id);
+      std::cout << "Context: " << anchor->name << " (" << anchor->kind << ")\n";
+      for (auto direction : {Direction::Incoming, Direction::Outgoing}) {
+        if (filter.direction && *filter.direction != direction)
+          continue;
+        std::cout << (direction == Direction::Incoming ? "Incoming" : "Outgoing") << "\n";
+        std::cout << "Relation\tSymbol\tCertainty\tLocation\tArguments\tID\tContext\n";
+        for (auto &edge : matchingRelations(q, id, direction, filter)) {
+          auto neighbor = q.symbol(direction == Direction::Incoming ? edge.from : edge.to);
+          auto context = q.symbol(edge.context);
+          std::cout << edge.kind << '\t' << (neighbor ? neighbor->name : "?") << '\t'
+                    << (edge.potential ? "potential" : "exact") << '\t' << edge.position.file << ':'
+                    << edge.position.line << ':' << edge.position.column << '\t' << edge.arguments
+                    << '\t' << (neighbor ? neighbor->id : "") << '\t'
+                    << (context ? context->name : edge.context) << '\n';
+        }
+      }
+    } else {
+      throw std::invalid_argument("Query context must be symbols or relations");
+    }
+  } else if (cmd == "search") {
     for (auto &s : q.search({arg(3), arg(4), arg(5), argc > 6 ? std::stoul(arg(6)) : 100}))
       std::cout << s.id << '\t' << s.kind << '\t' << s.name << '\t' << s.position.file << ':'
                 << s.position.line << '\n';

@@ -7,7 +7,7 @@ The core has independent CMake targets.
 | graph | Owning symbol, edge, position, dependency, indexing-run structures and relation-kind enum. |
 | indexer | Compilation database, response-file expansion, independent ClangTool actions, private VFS per worker, Clang Index roles, AST enrichment and include callbacks. |
 | storage | SQLite transactional persistence, per-command provenance, stable symbol catalog, unique graph edges, dependency fingerprints and indexing statistics. |
-| query | Parameterized SQL, FTS5 trigram name search, directional indexed adjacency, breadth-first walk and shortest path. |
+| query | Parameterized SQL, FTS5 trigram name search, directional indexed adjacency, breadth-first walk, shortest path and shared named filters for CLI and TUI. |
 | tui | FTXUI components, filters, a hierarchical relationship browser, source excerpt, navigation history and indexing statistics. |
 | ipc | Transport-independent, streaming versioned JSON export. |
 
@@ -57,6 +57,6 @@ Clang's devirtualization API resolves calls with known concrete object types. A 
 - Incremental invalidation records actual loaded files and expanded response files. Changes to toolchain binaries, environment variables, include search results for previously absent headers, and build-generated files outside captured dependencies may require regenerating the compilation database or creating a fresh index.
 - Compile diagnostics are emitted during indexing. The persisted run statistics contain counts of failed TUs. The TUI reads the latest committed index and can refresh while another process indexes.
 - FTS5 provides case-insensitive substring matching for queries of at least three Unicode codepoints; shorter queries use SQLite substring matching. Search results and edge queries have configurable limits, and recursive traversal has a caller-supplied depth.
-- The IPC module supplies JSON export (format version 1), with a future transport boundary. A daemon and a declarative query parser are later extensions.
+- The IPC module supplies JSON export (format version 1), with a future transport boundary. A daemon and a full declarative graph query parser are later extensions.
 
 Predefined and command-line macros with no physical definition are omitted from the macro symbol catalog. Their expanded AST and compilation-command configuration still participate in indexing and invalidation.

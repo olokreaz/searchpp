@@ -24,9 +24,14 @@ std::vector<Symbol> Query::search(const SymbolFilter &f) const {
                              [](unsigned char c) { return (c & 0xc0) != 0x80; });
   bool trigram = chars >= 3;
   std::string sql = "SELECT * FROM symbol_catalog WHERE ";
-  sql += trigram ? "rowid IN (SELECT rowid FROM symbol_search WHERE symbol_search MATCH ?)"
+  sql += trigram ? "rowid IN (SELECT rowid FROM symbol_search WHERE "
+                   "symbol_search MATCH ?)"
                  : "instr(lower(name),lower(?))>0";
-  sql += " AND (?='' OR kind=?) AND instr(file,?)>0 ORDER BY name,id LIMIT ?";
+  sql += " AND (?='' OR kind=?) AND instr(file,?)>0 AND instr(type,?)>0 "
+         "AND (?='' OR EXISTS (SELECT 1 FROM graph_edges g JOIN symbol_catalog parent ON "
+         "parent.id=g.src "
+         "WHERE g.dst=symbol_catalog.id AND g.kind='Contains' AND instr(parent.name,?)>0)) "
+         "ORDER BY name,id LIMIT ?";
   Statement s(storage_.db(), sql);
   std::string pattern;
   if (trigram) {
@@ -43,7 +48,10 @@ std::vector<Symbol> Query::search(const SymbolFilter &f) const {
   s.bind(2, f.kind);
   s.bind(3, f.kind);
   s.bind(4, f.file);
-  s.bind(5, f.limit ? static_cast<long long>(f.limit) : -1LL);
+  s.bind(5, f.type);
+  s.bind(6, f.scope);
+  s.bind(7, f.scope);
+  s.bind(8, f.limit ? static_cast<long long>(f.limit) : -1LL);
   std::vector<Symbol> out;
   while (s.step())
     out.push_back(readSymbol(s));
@@ -59,9 +67,14 @@ std::optional<Symbol> Query::symbol(const std::string &id) const {
 std::vector<Edge> Query::rawEdges(const std::string &id, Direction dir, const EdgeFilter &f) const {
   std::string sql = "SELECT * FROM graph_relations WHERE ";
   sql += dir == Direction::Outgoing ? "src=?" : "dst=?";
-  sql += " AND (?='' OR kind=?) AND (?='' OR instr(args,?)>0) AND (?<0 OR potential=?)";
+  sql += " AND (?='' OR kind=?) AND (?='' OR instr(args,?)>0) AND (?<0 OR "
+         "potential=?) AND instr(file,?)>0";
+  auto arguments = f.argumentMatches;
   if (f.argumentMatch)
-    sql += " AND json_extract(CASE WHEN json_valid(args) THEN args ELSE 'null' END,?)=?";
+    arguments.push_back(*f.argumentMatch);
+  for (size_t i = 0; i < arguments.size(); ++i)
+    sql += " AND json_extract(CASE WHEN json_valid(args) THEN args ELSE 'null' "
+           "END,?)=?";
   sql += " ORDER BY kind,file,line,col LIMIT ?";
   Statement s(storage_.db(), sql);
   s.bind(1, id);
@@ -72,9 +85,9 @@ std::vector<Edge> Query::rawEdges(const std::string &id, Direction dir, const Ed
   int potential = f.potential ? int(*f.potential) : -1;
   s.bind(6, potential);
   s.bind(7, potential);
-  int next = 8;
-  if (f.argumentMatch) {
-    auto &a = *f.argumentMatch;
+  s.bind(8, f.file);
+  int next = 9;
+  for (const auto &a : arguments) {
     using Field = EdgeFilter::Argument::Field;
     auto field = a.field == Field::Constant ? "value" : a.field == Field::Text ? "text" : "type";
     s.bind(next++, "$[" + std::to_string(a.index) + "]." + field);

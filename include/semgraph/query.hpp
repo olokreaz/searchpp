@@ -6,6 +6,8 @@ namespace semgraph {
 struct SymbolFilter {
   std::string text, kind, file;
   size_t limit{100};
+  std::string type;
+  std::string scope;
 };
 struct EdgeFilter {
   std::string kind, argument;
@@ -18,6 +20,8 @@ struct EdgeFilter {
   };
   std::optional<Argument> argumentMatch;
   bool expandVirtual{true};
+  std::string file;
+  std::vector<Argument> argumentMatches;
   static EdgeFilter forRelation(RelationKind relation) {
     EdgeFilter filter;
     filter.kind = relationName(relation);
