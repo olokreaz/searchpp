@@ -1,4 +1,5 @@
 #include "semgraph/tui.hpp"
+#include "flow_view.hpp"
 #include "semgraph/filter.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -8,6 +9,7 @@
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/screen_interactive.hpp>
 #include <ftxui/dom/elements.hpp>
+#include <ftxui/screen/terminal.hpp>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <unordered_set>
@@ -134,6 +136,19 @@ void runTui(const Query &query) {
   bool incoming = true, outgoing = true, searching = false, relationMode = false, help = false;
   bool pendingG = false, sourceMode = false;
   auto stats = query.stats();
+  std::optional<FlowView> flow;
+  int depth = 10, direction = 0;
+  auto loadFlow = [&] {
+    std::optional<semgraph::Direction> dir;
+    if (direction)
+      dir = direction == 1 ? semgraph::Direction::Incoming : semgraph::Direction::Outgoing;
+    auto slice = query.subgraph(selectedId, dir, depth,
+                                EdgeFilter::forRelation(RelationKind::ValueFlow), 120);
+    if (!slice.vertices.empty())
+      flow.emplace(std::move(slice));
+    else
+      flow.reset();
+  };
   InputOption inputOptions;
   inputOptions.cursor_position = &cursor;
   inputOptions.multiline = false;
@@ -255,6 +270,14 @@ void runTui(const Query &query) {
   refresh();
   menu->TakeFocus();
   auto renderer = Renderer(controls, [&] {
+    if (flow) {
+      auto sz = Terminal::Size();
+      return flow->render(sz.dimx - 2, sz.dimy - 2, depth,
+                          direction == 0   ? "both"
+                          : direction == 1 ? "in"
+                                           : "out") |
+             color(normal) | bgcolor(base) | border;
+    }
     if (!searching && menu->Focused() && !sourceMode && selected >= 0 &&
         selected < int(symbols.size()) && symbols[selected].id != selectedId) {
       choose(symbols[selected].id, true);
@@ -350,6 +373,7 @@ void runTui(const Query &query) {
                text(" Quotes group spaces: type:\"int (int)\". / Enter clears; Up "
                     "recalls last query."),
                text(" Navigation: j/k  gg/G  Ctrl+D/U  h/l  Tab  Enter  Ctrl+O"),
+               text(" v opens the value-flow graph. Enter selects the node in the browser."),
                text(" f toggles value flow around the selected symbol (inputs and outputs)."),
                text(" o opens occurrence at EDITOR / VISUAL; O opens symbol "
                     "declaration."),
@@ -369,12 +393,52 @@ void runTui(const Query &query) {
       layout.push_back(text(" " + status) | color(peach));
     layout.push_back(text(searching
                               ? " Enter apply · Esc cancel · Up recall · Ctrl+U clear · F1 help"
-                              : " / search   j/k move   h/l expand   Enter follow   "
+                              : " / search   v graph   j/k move   h/l expand   Enter follow   "
                                 "Ctrl+O back   o/O editor   ? help   q quit") |
                      color(overlay));
     return vbox(std::move(layout)) | color(normal) | bgcolor(base) | border;
   });
   auto app = CatchEvent(renderer, [&](Event event) {
+    if (flow) {
+      if (event == Event::Escape || event == Event::Character('v') ||
+          event == Event::Character('q'))
+        flow.reset();
+      else if (event == Event::CtrlC)
+        screen.ExitLoopClosure()();
+      else if (event == Event::Character('0'))
+        flow->home();
+      else if (event == Event::Character(' '))
+        flow->isolate();
+      else if (event == Event::Character('j') || event == Event::ArrowDown)
+        flow->step(1);
+      else if (event == Event::Character('k') || event == Event::ArrowUp)
+        flow->step(-1);
+      else if (event == Event::Character('h') || event == Event::ArrowLeft)
+        flow->follow(false);
+      else if (event == Event::Character('l') || event == Event::ArrowRight)
+        flow->follow(true);
+      else if (event == Event::Character('o') || event == Event::Character('O')) {
+        screen.WithRestoredIO([&] { status = openEditor(flow->selected().symbol.position); })();
+        sourceFile.clear();
+      } else if (event == Event::Return) {
+        choose(flow->selected().symbol.id, true);
+        flow.reset();
+        sourceMode = false;
+        tree->TakeFocus();
+        rebuild();
+      } else if (event == Event::Character('d')) {
+        direction = (direction + 1) % 3;
+        loadFlow();
+      } else if (event == Event::Character('+') || event == Event::Character('-')) {
+        depth = std::clamp(depth + (event == Event::Character('+') ? 1 : -1), 1, 32);
+        loadFlow();
+      }
+      return true;
+    }
+    if (!help && !searching && event == Event::Character('v') && !selectedId.empty()) {
+      loadFlow();
+      return true;
+    }
     if (help) {
       if (event == Event::Character('?') || event == Event::Escape || event == Event::F1) {
         help = false;

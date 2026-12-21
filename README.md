@@ -86,6 +86,7 @@ Run `build/semgraph project.sqlite tui`. The dark Catppuccin Mocha palette disti
 | Enter, Space | Follow relation, toggle expansion. |
 | Ctrl+O | Return to previous symbol. |
 | `o/O` | Open source occurrence or symbol declaration in VISUAL, EDITOR, or vi. Vim/Neovim, Nano, Emacs and Code receive the source position. |
+| `v`, `f` | Open the interactive value-flow graph or toggle the flow tree. |
 | `p` | Focus source preview; j/k and Ctrl+D/U scroll it. |
 | `d`, `r`, `+` | Change relation direction, refresh, load more results. |
 | `?`, F1, `q` | Help, quit. |
@@ -101,7 +102,11 @@ build/semgraph project.sqlite flow 'demo::A::a' both 10 dot > a-flow.dot
 dot -Tsvg a-flow.dot -o a-flow.svg
 ```
 
-In the TUI, select a field and press `f` to toggle the value-flow tree. The DOT export shows the actual graph with source positions and potential edges. See [value-flow model and examples](docs/value-flow.md).
+Select a field such as `demo::A::a` with `/` and press `v` to draw the graph directly in the terminal. The selected node stays centered. Use `h/l` to follow an incoming/outgoing edge and `j/k` to visit nodes in column order. Press Space to isolate incident edges when lines overlap. The footer lists neighbors by ID. A hollow arrow means at least one highlighted transfer at that endpoint is potential. The neighbor list marks individual potential transfers with `~`.
+
+Use `0` to return to the root, `d` to cycle both/in/out and `+/-` to change depth (1–32). Rebuilding resets selection to the root. The view requests up to 120 contextual nodes and displays LIMIT when truncated. Press `o` for the editor, Enter to inspect the node in the browser or Esc to return unchanged. Graph mode uses ValueFlow independently of tree filters.
+
+The DOT export shows the actual graph with source positions and potential edges. See [value-flow model and examples](docs/value-flow.md).
 
 ## C++ query API
 
