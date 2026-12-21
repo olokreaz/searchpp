@@ -1,0 +1,121 @@
+#include "semgraph/indexer.hpp"
+#include "semgraph/ipc.hpp"
+#include "semgraph/query.hpp"
+#include "semgraph/tui.hpp"
+#include <chrono>
+#include <iostream>
+#include <sys/resource.h>
+#include <thread>
+using namespace semgraph;
+int main(int argc, char **argv) try {
+  if (argc < 3) {
+    std::cerr << "Usage: semgraph DB index compile_commands.json [jobs]\n"
+              << "       semgraph DB search [text] [kind] [file] [limit]\n"
+              << "       semgraph DB edges ID in|out [kind] [argument]\n"
+              << "       semgraph DB calls ID in|out ARG_INDEX VALUE [constant|text|type]\n"
+              << "       semgraph DB walk ID in|out DEPTH [kind]\n"
+              << "       semgraph DB path FROM TO DEPTH [kind]\n"
+              << "       semgraph DB stats|export|tui|bench\n";
+    return 1;
+  }
+  Storage db(argv[1]);
+  Query q(db);
+  std::string cmd = argv[2];
+  auto arg = [&](int i) { return i < argc ? std::string(argv[i]) : std::string{}; };
+  auto direction = [&](int i) {
+    auto value = arg(i);
+    if (value == "in")
+      return Direction::Incoming;
+    if (value == "out")
+      return Direction::Outgoing;
+    throw std::invalid_argument("Direction must be 'in' or 'out'");
+  };
+  auto printStats = [&] {
+    auto s = q.stats();
+    std::cout << "TU " << s.units << " symbols " << s.symbols << " edges " << s.edges << '\n';
+    if (s.lastRun) {
+      auto &run = *s.lastRun;
+      std::cout << "last_index " << run.done << '/' << run.total << " skipped " << run.skipped
+                << " failed " << run.failed << " seconds " << run.durationMs / 1000.0
+                << " peak_RSS_KiB " << run.peakRssKiB << '\n';
+    }
+  };
+  auto printEdges = [](const std::vector<Edge> &edges) {
+    for (auto &e : edges)
+      std::cout << e.from << '\t' << e.kind << '\t' << e.to << '\t' << e.position.file << ':'
+                << e.position.line << '\t' << (e.potential ? "potential" : "exact") << '\t'
+                << e.arguments << '\n';
+  };
+  if (cmd == "index" && argc >= 4) {
+    auto p =
+        indexProject(db, arg(3),
+                     argc > 4 ? std::stoul(arg(4))
+                              : std::max(1u, std::min(4u, std::thread::hardware_concurrency())),
+                     [](const Progress &p) {
+                       if (!p.diagnostics.empty())
+                         std::cerr << p.diagnostics;
+                       std::cerr << p.done << '/' << p.total << " skipped=" << p.skipped
+                                 << " failed=" << p.failed << " " << p.file << '\n';
+                     });
+    printStats();
+    return p.failed ? 2 : 0;
+  }
+  if (cmd == "search") {
+    for (auto &s : q.search({arg(3), arg(4), arg(5), argc > 6 ? std::stoul(arg(6)) : 100}))
+      std::cout << s.id << '\t' << s.kind << '\t' << s.name << '\t' << s.position.file << ':'
+                << s.position.line << '\n';
+  } else if (cmd == "edges" && argc >= 5) {
+    printEdges(q.edges(arg(3), direction(4), {arg(5), arg(6)}));
+  } else if (cmd == "calls" && argc >= 7) {
+    using Field = EdgeFilter::Argument::Field;
+    EdgeFilter filter;
+    filter.kind = "Calls";
+    filter.argumentMatch = EdgeFilter::Argument{std::stoul(arg(5)), arg(6),
+                                                arg(7) == "text"   ? Field::Text
+                                                : arg(7) == "type" ? Field::Type
+                                                                   : Field::Constant};
+    printEdges(q.edges(arg(3), direction(4), filter));
+  } else if (cmd == "walk" && argc >= 6) {
+    for (auto &v : q.walk(arg(3), direction(4), std::stoul(arg(5)), {arg(6)}))
+      std::cout << v.depth << '\t' << v.id << '\n';
+  } else if (cmd == "path" && argc >= 6) {
+    for (auto &id : q.path(arg(3), arg(4), std::stoul(arg(5)), {arg(6)}))
+      std::cout << id << '\n';
+  } else if (cmd == "stats")
+    printStats();
+  else if (cmd == "export")
+    exportJson(q, std::cout);
+  else if (cmd == "bench") {
+    auto symbols = q.search({.limit = 1000});
+    size_t count = 0;
+    auto queryStart = std::chrono::steady_clock::now();
+    for (int i = 0; i < 10; ++i)
+      for (auto &s : symbols)
+        count += q.edges(s.id, Direction::Outgoing).size();
+    auto elapsed =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - queryStart).count();
+    queryStart = std::chrono::steady_clock::now();
+    size_t matches = 0;
+    for (int i = 0; i < 100; ++i)
+      matches += q.search({"calc"}).size();
+    auto searchElapsed =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - queryStart).count();
+    rusage usage{};
+    getrusage(RUSAGE_SELF, &usage);
+    std::cout << "adjacency_queries " << symbols.size() * 10 << " results " << count << " seconds "
+              << elapsed << " search_queries 100 matches " << matches << " search_seconds "
+              << searchElapsed << " peak_RSS_KiB " << usage.ru_maxrss << '\n';
+  }
+#ifdef SEMGRAPH_TUI
+  else if (cmd == "tui")
+    runTui(q);
+#endif
+  else {
+    std::cerr << "Unknown or incomplete command\n";
+    return 1;
+  }
+  return 0;
+} catch (const std::exception &e) {
+  std::cerr << e.what() << '\n';
+  return 1;
+}

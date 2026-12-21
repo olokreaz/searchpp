@@ -1,0 +1,9 @@
+[requires]
+ftxui/6.1.9
+
+[generators]
+CMakeDeps
+CMakeToolchain
+
+[layout]
+cmake_layout

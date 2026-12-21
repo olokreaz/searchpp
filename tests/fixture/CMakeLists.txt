@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.27)
+project(semgraph_fixture LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 26)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+add_executable(fixture a.cpp b.cpp)
