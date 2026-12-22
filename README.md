@@ -44,34 +44,124 @@ build/semgraph project.sqlite export > graph.json
 
 Use the same database when running `index` again after edits. Expanded compiler commands and SHA-256 fingerprints of the main file and transitively loaded headers determine which translation units need rebuilding. Removed commands are deleted from the index. On a failed compilation the last successfully committed contributions for that source file are retained, and the command exits nonzero. The progress log includes warnings/errors from Clang and the final elapsed time, memory and graph statistics.
 
-The search command prints the symbol identifier in its first column. Use it in subsequent queries (quote it in your shell).
+## CLI query cookbook
+
+Run the fixture commands in [Index a project](#index-a-project) first. Define this helper once in the same shell. Change the database path to query another project.
 
 ```sh
-build/semgraph project.sqlite edges 'SYMBOL_ID' in Calls
-build/semgraph project.sqlite edges 'SYMBOL_ID' in Writes
-build/semgraph project.sqlite edges 'SYMBOL_ID' in Initializes
-build/semgraph project.sqlite calls 'FUNCTION_ID' in 0 42 constant
-build/semgraph project.sqlite walk 'CLASS_ID' in 4 Inherits
-build/semgraph project.sqlite path 'FROM_ID' 'TO_ID' 8 Calls
+sg() { build/semgraph project.sqlite "$@"; }
 ```
 
-The `calls` command matches a zero-based argument index by evaluated constant, exact source text or static type. `edges` also accepts an optional substring filter on argument metadata. Queries filtered by `Calls` expand potential virtual targets across the recorded override hierarchy.
+### 1. Find a symbol
 
-Identifiers derive from Clang USRs. Locals and internal-linkage symbols are qualified with location/TU information where necessary. Parameters are identified by their owning function and ordinal.
-
-## Named query filters
-
-Use the same filter expressions in the CLI and the TUI. The CLI has two explicit contexts, symbols and relations. Values containing spaces can be quoted inside the expression.
+Use `sg query symbols 'NAME kind:KIND type:TYPE scope:OWNER file:PATH limit:N'`. Every field is optional. Start with a name fragment and narrow the results. The output columns are ID, Kind, Name, Type and Location.
 
 ```sh
-build/semgraph project.sqlite query symbols 'compute kind:instance-method file:a.cpp type:int'
-build/semgraph project.sqlite query symbols 'kind:parameter scope:demo::invoke'
-build/semgraph project.sqlite query symbols 'kind:field type:int'
-build/semgraph project.sqlite query relations 'of:demo::Derived::compute Calls dir:in certainty:potential'
-build/semgraph project.sqlite query relations 'of:main Calls dir:out arg:0=42 arg-type:0=int target-kind:function'
+sg query symbols 'compute'
+sg query symbols 'compute kind:instance-method file:a.cpp type:int'
+sg query symbols 'name:demo::A::a kind:field type:int'
+sg query symbols 'name:a kind:parameter scope:demo::fooAPtr type:"unsigned int"'
+sg query symbols 'kind:field scope:demo::A'
+sg query symbols 'name:demo::overloaded kind:function type:"int (int)"'
+sg query symbols 'kind:struct-template'
+sg query symbols 'kind:struct-specialization'
+sg query symbols 'kind:file b.cpp'
+sg query symbols 'kind:flow-field-write file:b.cpp'
+sg query symbols 'transform flow:true limit:10'
 ```
 
-Symbol filters combine a name substring, `kind:`, `file:`, `type:`, `scope:` (direct containing symbol) and `limit:`. Relation filters combine the relation kind, `of:` (anchor symbol), `dir:in|out|both`, `certainty:exact|potential|any`, `target:`, `target-kind:`, `target-type:`, `context:`, `file:`, `limit:` and zero-based arguments `arg:INDEX=VALUE`, `arg-text:INDEX=TEXT`, `arg-type:INDEX=TYPE`. Repeated argument filters are combined with AND. Target filters apply to the other endpoint relative to the anchor; context filters match the enclosing semantic context. Names with overloads require a symbol ID; the CLI lists matching IDs for ambiguous anchors.
+| Symbol filter | Meaning |
+|---|---|
+| Bare text or `name:` | Case-insensitive name substring. Multiple words form one phrase. |
+| `kind:` | Exact kind. `parameter` aliases `param`. |
+| `type:` | Case-sensitive substring of the printed Clang type or signature. Copy spelling from the Type column. |
+| `scope:` | Case-sensitive name substring of a direct owner linked by Contains. |
+| `file:` | Case-sensitive path substring at the symbol's canonical location. |
+| `flow:true` | Include synthetic expression nodes alongside ordinary symbols. Default false. An explicit flow kind also enables that kind. |
+| `limit:` | Maximum rows, default 100. Zero removes the limit. |
+
+Quote the whole expression with single quotes in a POSIX shell and use double quotes inside for values containing spaces. In the TUI use the expression directly after pressing `/` in the corresponding pane.
+
+### 2. Discover kinds and type spellings
+
+Clang supplies symbol kinds. Common values include `namespace`, `class`, `struct`, `union`, `enum`, `function`, `instance-method`, `static-method`, `constructor`, `destructor`, `field`, `variable`, `param`, `type`, `type-alias`, `template-type-param`, `file` and `macro`. Template kinds can carry `-template`, `-specialization` or `-partial-specialization`. A `struct` filter excludes `struct-template`.
+
+Value-flow kinds are `flow-address`, `flow-call-result`, `flow-cast`, `flow-constant`, `flow-construction`, `flow-expression`, `flow-field-read`, `flow-field-write`, `flow-memory-read`, `flow-memory-write`, `flow-operation` and `flow-return`.
+
+For the exact vocabulary in your database, these optional SQLite CLI queries list kinds, method signatures and stored relation names. Replace `instance-method` with any kind from the first query.
+
+```sh
+sqlite3 -readonly project.sqlite 'SELECT kind,count(*) FROM symbol_catalog GROUP BY kind ORDER BY kind'
+sqlite3 -readonly project.sqlite "SELECT DISTINCT type FROM symbol_catalog WHERE kind='instance-method' ORDER BY type LIMIT 30"
+sqlite3 -readonly project.sqlite 'SELECT DISTINCT kind FROM graph_edges ORDER BY kind'
+```
+
+### 3. Query one hop around a symbol
+
+Use `sg query relations 'of:ANCHOR RELATION dir:in|out|both'`. Only `of:` is required. Supply an exact, unique Name or an ID from step 1. For example, `Writes` points from the writer to the field. Ask for incoming writes at the field or outgoing writes at the writer.
+
+```sh
+sg query relations 'of:demo::A::a Writes dir:in'
+sg query relations 'of:demo::fooAPtr Writes dir:out target-kind:field target-type:int'
+sg query relations 'of:demo::A::a Reads dir:in target:GetA'
+sg query relations 'of:demo::A::a Initializes dir:in'
+sg query relations 'of:demo::fooAPtr Contains dir:out target-kind:parameter'
+sg query relations 'of:demo::Base Inherits dir:in'
+sg query relations 'of:demo::Derived::compute Overrides dir:out'
+sg query relations 'of:demo::Derived::compute Calls dir:in certainty:potential'
+sg query relations 'of:main Calls dir:out target:invoke context:main file:b.cpp arg-text:0=d arg:1=7'
+sg query relations 'of:main Calls dir:out arg:0=42 arg-type:0=int target-kind:function'
+sg query relations 'of:demo::A::a ValueFlow dir:both limit:10'
+```
+
+| Relation filter | Meaning |
+|---|---|
+| Bare relation or `relation:` | One relation, case-insensitive. Omit for all kinds. Argument filters imply Calls if omitted. |
+| `dir:` | `in` finds sources, `out` finds destinations. Default `both`. |
+| `target:`, `target-type:`, `target-kind:` | Filter the opposite endpoint. Name and type use case-sensitive substrings, kind uses exact matching. |
+| `context:`, `file:` | Case-sensitive substring of the enclosing context name or the path where the relation occurs. |
+| `certainty:` | `exact`, `potential` or `any` (default). Exact describes static evidence, not execution frequency. |
+| `arg:0=42` | Evaluated constant at zero-based index 0. |
+| `arg-text:0=d`, `arg-type:0=int` | Exact source text or static type at that index. Repeat argument filters to require all matches. |
+| `limit:` | Maximum rows per direction. Default 0 means unlimited in the CLI. |
+
+Different filters combine with AND. Repeating a single-valued field such as kind replaces its previous value. Run separate queries for alternatives.
+
+| Relation | Stored direction from source to destination |
+|---|---|
+| Calls | Caller → callee. Filtering by Calls includes possible virtual targets. |
+| References | Referencing context → referenced symbol |
+| Reads / Writes / Initializes | Reading, writing or initializing context → affected symbol |
+| Inherits | Derived class → base class |
+| Overrides | Overriding method → overridden method |
+| Constructs | Constructing context → constructor |
+| Instantiates | Instantiation → template |
+| UsesType | User → type |
+| Contains | Owner → member, parameter or other contained symbol |
+| Includes | Including file → included file |
+| PassesArgument | Calling context → formal parameter |
+| ValueFlow | Value source → next value destination |
+
+### 4. Resolve overloads and traverse multiple hops
+
+An ambiguous anchor reports candidate IDs and signatures. The following shell example selects the integer overload by its exact printed name and type. Keep IDs quoted because they may contain shell metacharacters.
+
+```sh
+overload=$(sg query symbols 'demo::overloaded kind:function' | awk -F '\t' '$3=="demo::overloaded" && $4=="int (int)" {print $1}')
+sg query relations "of:$overload Calls dir:in"
+sg edges "$overload" in Calls
+sg calls "$overload" in 0 42 constant
+base=$(sg query symbols 'demo::Base kind:struct' | awk -F '\t' '$3=="demo::Base" {print $1}')
+sg walk "$base" in 4 Inherits
+sg path main demo::invoke 8 Calls
+sg flow demo::A::a both 10 text 100
+param=$(sg query symbols 'kind:parameter scope:demo::fooAPtr type:"unsigned int"' | awk -F '\t' '$3=="a" {print $1}')
+sg flow "$param" out 10 text 100
+```
+
+`edges`, `calls` and `walk` take IDs. `path` and `flow` also resolve unique names. Use the exact relation capitalization in positional commands. Walk prints depth and ID, path prints the IDs along a directed route, and flow extracts a contextual graph. For a parameter named `a`, filter by scope first and pass its ID to flow.
+
+For large databases see [Open issue on SQLite index size and read-only diagnostics](docs/issues/sqlite-size.md).
 
 ## Interactive interface
 
