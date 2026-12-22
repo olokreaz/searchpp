@@ -62,9 +62,11 @@ std::string Statement::str(int i) const {
 long long Statement::integer(int i) const {
   return sqlite3_column_int64(stmt_, i);
 }
-Storage::Storage(const std::string &path) {
+Storage::Storage(const std::string &path, Mode mode) {
+  bool reader = mode == Mode::ReadOnly;
   if (sqlite3_open_v2((path.starts_with("file:") ? "./" + path : path).c_str(), &db_,
-                      SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_URI,
+                      (reader ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE) |
+                          SQLITE_OPEN_URI,
                       nullptr) != SQLITE_OK) {
     std::string error = sqlite3_errmsg(db_);
     sqlite3_close(db_);
@@ -80,6 +82,15 @@ Storage::Storage(const std::string &path) {
     }
     if (schemaVersion > 2)
       throw std::runtime_error("Index schema is newer than this executable");
+    if (reader) {
+      if (schemaVersion < 1)
+        throw std::runtime_error("Expected a semgraph index, schema 1 or 2");
+      compact_ = schemaVersion == 2;
+      if (compact_)
+        setupPayloadFunctions(db_);
+      exec("PRAGMA query_only=ON");
+      return;
+    }
     Statement existing(db_, "SELECT count(*) FROM sqlite_master WHERE type='table'");
     existing.step();
     compact_ = schemaVersion == 2 || (schemaVersion == 0 && existing.integer(0) == 0);
@@ -97,9 +108,6 @@ CREATE INDEX IF NOT EXISTS symbol_occurrence ON symbol_parts(file,line,col,id);
       if (schemaVersion == 0)
         createCompact(*this);
       setupPayloadFunctions(db_);
-      exec("CREATE TEMP VIEW graph_relations AS SELECT "
-           "src,dst,kind,file,line,col,context,type,edge_json(args) AS args,potential FROM "
-           "graph_edges");
     } else
       exec(R"SQL(
 CREATE TABLE IF NOT EXISTS graph_edges(
@@ -199,15 +207,13 @@ WHERE symbol_catalog.name IS NOT excluded.name OR symbol_catalog.kind IS NOT exc
    OR symbol_catalog.definition IS NOT excluded.definition;
 DELETE FROM affected_symbols;
 )SQL");
-  exec(
-      compact_
-          ? R"SQL(
+  exec(compact_ ? R"SQL(
 DELETE FROM facts WHERE id IN (
   SELECT a.id FROM affected_edges a WHERE NOT EXISTS(SELECT 1 FROM owners u WHERE u.edge=a.id)
 );
 DELETE FROM affected_edges;
 )SQL"
-          : R"SQL(
+                : R"SQL(
 DELETE FROM graph_edges WHERE id IN (
   SELECT a.id FROM affected_edges a WHERE NOT EXISTS(SELECT 1 FROM unit_edges u WHERE u.edge=a.id)
 );

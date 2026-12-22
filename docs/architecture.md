@@ -9,7 +9,7 @@ The core has independent CMake targets.
 | storage | SQLite transactional persistence, per-command provenance, stable symbol catalog, unique graph edges, dependency fingerprints and indexing statistics. |
 | query | Parameterized SQL, FTS5 trigram name search, directional indexed adjacency, breadth-first walk, shortest path and shared named filters for CLI and TUI. |
 | tui | FTXUI components, filters, a hierarchical relationship browser, source excerpt, navigation history and indexing statistics. |
-| ipc | Transport-independent, streaming versioned JSON export. |
+| ipc | Read-only JSON-RPC over stdio, streaming versioned JSON export and Graphviz DOT. |
 
 Only the indexer adapter uses Clang AST/LibTooling APIs. The storage and export modules use LLVM Support for SHA-256 and JSON respectively. The public graph and query headers have no dependency on clangd or LSP. SQLite handles search and persisted adjacency; the traversal uses a visited set in C++ to bound work by the visited graph rather than enumerating every possible path in a recursive SQL query.
 
@@ -69,3 +69,7 @@ can be exported by the query/IPC modules, and TUI supports a value-flow relation
 See [value-flow semantics and limits](value-flow.md).
 
 See the [compact storage and incremental analysis proposal](storage-design.md) for the measured layout experiment and migration plan.
+
+## Editor boundary
+
+The Neovim client owns window state, search debounce, navigation history, preview buffers and quickfix integration. It starts one query process lazily per active database, matches asynchronous replies by request ID and discards stale results. A separate indexing job can commit while the UI reads. The C++ process handles symbol identity, filters, source positions and call-context pairing. See [IPC v1](ipc.md). Development of the interactive UI targets Neovim first. The standalone TUI remains available for testing semantic features.

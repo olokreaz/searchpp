@@ -52,6 +52,11 @@ void setupPayloadFunctions(sqlite3 *db) {
   if (sqlite3_create_function(db, "edge_json", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nullptr,
                               decode, nullptr, nullptr) != SQLITE_OK)
     throw std::runtime_error(sqlite3_errmsg(db));
+  Statement(
+      db,
+      "CREATE TEMP VIEW graph_relations AS SELECT "
+      "src,dst,kind,file,line,col,context,type,edge_json(args) AS args,potential FROM graph_edges")
+      .step();
 }
 CompactWriter::CompactWriter(sqlite3 *db)
     : insertKey(db, "INSERT OR IGNORE INTO edge_strings(value) VALUES(?)"),

@@ -25,13 +25,18 @@ int main(int argc, char **argv) try {
               << "       semgraph DB walk ID in|out DEPTH [kind]\n"
               << "       semgraph DB path FROM TO DEPTH [kind]\n"
               << "       semgraph DB flow SYMBOL [in|out|both] [depth] [text|dot] [max-nodes]\n"
-              << "       semgraph DB stats|export|tui|bench\n";
+              << "       semgraph DB stats|export|tui|bench|serve\n";
     return 1;
   }
   if (std::string_view(argv[2]) == "migrate") {
     if (argc != 4)
       throw std::invalid_argument("Usage: semgraph OLD_DB migrate NEW_DB");
     migrateIndex(argv[1], argv[3]);
+    return 0;
+  }
+  if (std::string_view(argv[2]) == "serve") {
+    Storage reader(argv[1], Storage::Mode::ReadOnly);
+    serve(Query(reader), std::cin, std::cout);
     return 0;
   }
   Storage db(argv[1]);

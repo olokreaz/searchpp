@@ -179,6 +179,54 @@ sg flow "$param" out 10 text 100
 
 For large databases see [Open issue on SQLite index size and read-only diagnostics](docs/issues/sqlite-size.md).
 
+## Neovim
+
+This repository doubles as a native Lua plugin (Neovim 0.11+, tested on 0.12.6). Build the executable once. The editor uses [read-only IPC over stdio](docs/ipc.md). The editor and CLI can share an existing database. No TUI, LSP, Lua dependencies or network service are needed. The standalone CLI still works without Neovim.
+
+### Try it without changing your editor configuration
+
+From this repository after building and running CTest with Neovim installed, open the field write in the sample project.
+
+```sh
+nvim --clean --cmd 'set runtimepath^=.' tests/fixture/b.cpp \
+  -c 'lua require("searchpp").setup({root=vim.fn.getcwd(),db="build/tests/migration/compact.db"})' \
+  -c 'normal! 6G8|' -c SearchppFlow
+```
+
+For a regular project, put the repository on runtimepath in init.lua or install it as a local plugin. These mappings are optional. The plugin registers commands only.
+
+```lua
+vim.opt.runtimepath:prepend(vim.fn.expand("~/develop/git/cpp-semgraph"))
+require("searchpp").setup({
+  db = "project.sqlite", -- use project-v2.sqlite if that is your migrated copy
+  compile_commands = "build/compile_commands.json",
+  jobs = 2,
+  -- root = "/absolute/project/root",
+  -- cmd = "/absolute/path/to/semgraph",
+})
+vim.keymap.set("n", "<leader>ss", "<cmd>Searchpp<cr>", { desc = "Symbol relations" })
+vim.keymap.set("n", "<leader>sv", "<cmd>SearchppFlow<cr>", { desc = "Value flow" })
+vim.keymap.set("n", "<leader>sf", "<cmd>SearchppFind<cr>", { desc = "Find symbols" })
+```
+
+By default the plugin searches upwards from the source buffer for project.sqlite, then .git, then falls back to the working directory. Set root explicitly for other layouts. Relative database and compilation paths resolve against that root. The executable defaults to the plugin's build/semgraph, then semgraph on PATH.
+
+| Command | Action |
+|---|---|
+| `:SearchppIndex` | Run incremental indexing asynchronously. Requires an existing compilation database. |
+| `:Searchpp` | Inspect the symbol under the cursor. Choose a candidate if several match. |
+| `:Searchpp demo::fooAPtr` | Inspect a unique qualified name or ID. |
+| `:SearchppFind kind:parameter scope:demo::fooAPtr` | Search using CLI symbol filters. |
+| `:SearchppFlow` or `:SearchppFlow demo::A::a` | Browse the contextual value-flow graph. |
+| `:SearchppStats` | Show TU, symbol and edge counts. |
+| `:SearchppStop` | Close the explorer and its query process. Independent indexing jobs continue. |
+
+Use j/k to select a result. The preview follows the selection. Enter or l explores it. Use h or Ctrl-O for history, o for the source occurrence, gd for the declaration, Ctrl-Q for quickfix, L for more results, ? for help and q to close. Tab switches to the source preview. Navigate the preview with Vim motions and press Enter or v on another identifier. Tab returns to the list.
+
+Press / for a live filter in the current pane, for example `Writes dir:in` in relations. Press f for symbol search from any pane. Use Ctrl-N/P to select a match while typing, Enter to accept and Esc to cancel. Use r for relations and v for flow.
+
+The flow view expands three levels initially. Arrows point along value transfer, dotted lines denote potential transfers, and ↩ refers to a vertex already shown. Space folds branches. Enter focuses a contextual vertex, 0 returns to the graph root, d cycles direction and +/- changes query depth. The preview moves below the list on narrow screens. Indexed locations refer to the last indexed files. Save changes and run :SearchppIndex to refresh them.
+
 ## Interactive interface
 
 Run `build/semgraph project.sqlite tui`. The dark Catppuccin Mocha palette distinguishes symbol kinds, exact/potential relations and the focused pane.

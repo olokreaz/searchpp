@@ -9,3 +9,15 @@ endif()
 add_executable(migration_tests migration.cpp)
 target_link_libraries(migration_tests PRIVATE indexer ipc)
 add_test(NAME storage_migration COMMAND migration_tests ${CMAKE_CURRENT_SOURCE_DIR}/fixture ${CMAKE_CURRENT_BINARY_DIR}/migration)
+
+find_program(SEMGRAPH_NVIM nvim)
+if(SEMGRAPH_NVIM)
+  execute_process(COMMAND ${SEMGRAPH_NVIM} --version OUTPUT_VARIABLE NVIM_VERSION)
+  if(NVIM_VERSION MATCHES "^NVIM v0\\.(1[1-9]|[2-9][0-9])\\.")
+    set_tests_properties(storage_migration PROPERTIES FIXTURES_SETUP migration_db)
+    add_test(NAME neovim_ipc COMMAND ${SEMGRAPH_NVIM} --headless -u NONE -i NONE -n
+      -l ${CMAKE_CURRENT_SOURCE_DIR}/nvim.lua ${PROJECT_SOURCE_DIR} $<TARGET_FILE:semgraph>
+      ${CMAKE_CURRENT_BINARY_DIR}/migration/compact.db)
+    set_tests_properties(neovim_ipc PROPERTIES FIXTURES_REQUIRED migration_db TIMEOUT 20)
+  endif()
+endif()

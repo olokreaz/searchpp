@@ -25,7 +25,8 @@ class Storage {
   void refreshGraph();
 
 public:
-  explicit Storage(const std::string &path);
+  enum class Mode { Update, ReadOnly };
+  explicit Storage(const std::string &path, Mode mode = Mode::Update);
   ~Storage();
   Storage(const Storage &) = delete;
   sqlite3 *db() const {
