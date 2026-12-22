@@ -67,3 +67,5 @@ The indexer records declaration-level may-flow through explicit AST expression o
 cast operations, field stores/loads, actual/formal arguments and return slots. DOT subgraphs
 can be exported by the query/IPC modules, and TUI supports a value-flow relationship view.
 See [value-flow semantics and limits](value-flow.md).
+
+See the [compact storage and incremental analysis proposal](storage-design.md) for the measured layout experiment and migration plan.

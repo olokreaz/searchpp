@@ -27,3 +27,5 @@ SQL
 - Evaluate optional ValueFlow and dependency scope controls separately. These affect graph coverage.
 - Compare cold and incremental indexing time, peak RSS, query latency, database and WAL sizes. Verify equivalent queries, exports, source positions and call contexts after changes and TU removal.
 - Document schema compatibility, migration or rebuild steps and peak disk requirements.
+
+[Design proposal and layout measurements](../storage-design.md)
