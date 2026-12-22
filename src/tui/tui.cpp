@@ -140,6 +140,7 @@ void runTui(const Query &query) {
   std::string flowAnchor;
   auto stats = query.stats();
   std::optional<FlowView> flow;
+  bool showCode = true;
   int depth = 10, direction = 0;
   auto loadFlow = [&] {
     std::optional<semgraph::Direction> dir;
@@ -277,7 +278,8 @@ void runTui(const Query &query) {
       return flow->render(sz.dimx - 2, sz.dimy - 2, depth,
                           direction == 0   ? "both"
                           : direction == 1 ? "in"
-                                           : "out") |
+                                           : "out",
+                          showCode) |
              color(normal) | bgcolor(base) | border;
     }
     if (!searching && menu->Focused() && !sourceMode && selected >= 0 &&
@@ -411,6 +413,8 @@ void runTui(const Query &query) {
         screen.ExitLoopClosure()();
       else if (event == Event::Character('0'))
         flow->home();
+      else if (event == Event::Character('p'))
+        showCode = !showCode;
       else if (event == Event::Character(' '))
         flow->isolate();
       else if (event == Event::Character('j') || event == Event::ArrowDown)
@@ -423,6 +427,7 @@ void runTui(const Query &query) {
         flow->follow(true);
       else if (event == Event::Character('o') || event == Event::Character('O')) {
         screen.WithRestoredIO([&] { status = openEditor(flow->selected().symbol.position); })();
+        flow->invalidateSource();
         sourceFile.clear();
       } else if (event == Event::Return) {
         choose(flow->selected().symbol.id, true);

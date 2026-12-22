@@ -108,6 +108,8 @@ dot -Tsvg a-flow.dot -o a-flow.svg
 
 Select a field such as `demo::A::a` with `/` and press `v` to draw the graph directly in the terminal. The selected node stays centered. Use `h/l` to follow an incoming/outgoing edge and `j/k` to visit nodes in column order. Press Space to isolate incident edges when lines overlap. The footer lists neighbors by ID. A hollow arrow means at least one highlighted transfer at that endpoint is potential. The neighbor list marks individual potential transfers with `~`.
 
+The graph shows source for the selected node on the right, or below the graph on narrower terminals. The highlighted character marks the indexed position. Press `p` to toggle the preview. Very short terminals hide the lower panel automatically.
+
 Use `0` to return to the root, `d` to cycle both/in/out and `+/-` to change depth (1–32). Rebuilding resets selection to the root. The view requests up to 120 contextual nodes and displays LIMIT when truncated. Press `o` for the editor, Enter to inspect the node in the browser or Esc to return unchanged. Graph mode uses ValueFlow independently of tree filters.
 
 The DOT export shows the actual graph with source positions and potential edges. See [value-flow model and examples](docs/value-flow.md).

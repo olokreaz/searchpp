@@ -17,6 +17,8 @@ class FlowView {
   std::vector<Link> links;
   std::vector<int> order;
   bool isolated{};
+  std::string sourceFile;
+  std::vector<std::string> sourceLines;
   int current{}, previous{-1};
 
 public:
@@ -33,6 +35,11 @@ public:
     current = 0;
     previous = -1;
   }
-  ftxui::Element render(int width, int height, int depth, std::string direction) const;
+  ftxui::Element render(int width, int height, int depth, std::string direction,
+                        bool showCode = true);
+  void invalidateSource() {
+    sourceFile.clear();
+    sourceLines.clear();
+  }
 };
 } // namespace semgraph

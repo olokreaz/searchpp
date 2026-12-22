@@ -141,16 +141,15 @@ public:
       return false;
     return true;
   }
-  ftxui::Element render(const std::vector<std::string> &lines, int width, int height) {
+  ftxui::Element excerpt(const std::vector<std::string> &lines, int width, int count) {
     using namespace ftxui;
     auto mint = Color::RGB(148, 226, 213), pink = Color::RGB(203, 166, 247),
          dark = Color::RGB(24, 24, 37);
-    int count = std::max(1, height - 3);
     first = std::clamp(line - count / 2, 1, std::max(1, int(lines.size()) - count + 1));
     int x = lines.empty()
                 ? 0
                 : string_width(expand(std::string_view(lines[line - 1]).substr(0, column)));
-    left = std::clamp(left, std::max(0, x - width + 14), x);
+    left = std::clamp(left, std::clamp(x - width + 14, 0, x), x);
     Elements rows;
     for (int n = first; n < first + count && n <= int(lines.size()); ++n) {
       std::ostringstream number;
@@ -170,13 +169,19 @@ public:
       auto row = hbox(std::move(parts));
       rows.push_back(n == line ? row | bgcolor(Color::RGB(49, 50, 68)) : row);
     }
+    return vbox(std::move(rows));
+  }
+  ftxui::Element render(const std::vector<std::string> &lines, int width, int height) {
+    using namespace ftxui;
+    auto mint = Color::RGB(148, 226, 213), pink = Color::RGB(203, 166, 247);
     auto label = target() ? std::to_string(choice + 1) + "/" + std::to_string(hits.size()) + "  " +
                                 target()->kind + "  " + target()->name + "  " + target()->type
                           : "No indexed symbol here";
     return vbox(
         text(" " + std::to_string(line) + ":" + std::to_string(column + 1) + "  " + token.file) |
             color(pink),
-        vbox(std::move(rows)) | flex | reflect(box), text(" " + label) | color(mint) | bold,
+        excerpt(lines, width, std::max(1, height - 3)) | flex | reflect(box),
+        text(" " + label) | color(mint) | bold,
         text(
             " hjkl move   w/b word   Tab candidate   Enter inspect   v graph   o edit   Esc back"));
   }

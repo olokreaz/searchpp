@@ -1,6 +1,8 @@
 #include "flow_view.hpp"
+#include "source_cursor.hpp"
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <ftxui/screen/string.hpp>
 #include <map>
 #include <numeric>
@@ -67,12 +69,22 @@ void FlowView::follow(bool forward) {
   current = next;
 }
 
-Element FlowView::render(int width, int height, int depth, std::string direction) const {
+Element FlowView::render(int width, int height, int depth, std::string direction, bool showCode) {
   const auto mint = Color::RGB(148, 226, 213), gold = Color::RGB(249, 226, 175),
              pink = Color::RGB(203, 166, 247), dim = Color::RGB(108, 112, 134),
              blue = Color::RGB(137, 180, 250), surface = Color::RGB(49, 50, 68),
              dark = Color::RGB(24, 24, 37);
   int w = std::max(16, width), h = std::max(1, height - 5);
+  bool side = width >= 105;
+  int codeWidth = side ? std::min(width - 62, width * 2 / 5) : width;
+  int codeHeight = side ? h : std::clamp(h / 3, 3, 10);
+  showCode = showCode && (side || h >= 9);
+  if (showCode) {
+    if (side)
+      w -= codeWidth + 1;
+    else
+      h -= codeHeight + 1;
+  }
   int card = std::clamp((w - 14) / 3, 15, 28), pitch = card + 7;
   auto x = [&](int i) { return (w - card) / 2 + (nodes[i].rank - nodes[current].rank) * pitch; };
   auto y = [&](int i) { return h / 2 + nodes[i].row - nodes[current].row; };
@@ -192,6 +204,34 @@ Element FlowView::render(int width, int height, int depth, std::string direction
   }
   auto &v = selected();
   auto &s = v.symbol;
+  auto body = vbox(std::move(rows));
+  if (showCode) {
+    const auto &pos = s.position;
+    if (sourceFile != pos.file) {
+      sourceFile = pos.file;
+      sourceLines.clear();
+      std::ifstream in(sourceFile);
+      for (std::string line; std::getline(in, line);)
+        sourceLines.push_back(std::move(line));
+    }
+    auto title = " " + std::filesystem::path(pos.file).filename().string() + ":" +
+                 std::to_string(pos.line) + ":" + std::to_string(pos.column);
+    Element code;
+    if (pos.line < 1 || pos.line > int(sourceLines.size()))
+      code = text(" Source unavailable") | color(dim);
+    else {
+      SourceCursor preview;
+      preview.reset(pos);
+      code = preview.excerpt(sourceLines, codeWidth, std::max(1, codeHeight - 1));
+    }
+    auto panel = vbox(text(title) | color(mint) | bold, code | flex);
+    if (side)
+      body = hbox(body | size(WIDTH, EQUAL, w), separator() | color(dim),
+                  panel | size(WIDTH, EQUAL, codeWidth));
+    else
+      body = vbox(body | size(HEIGHT, EQUAL, h), separator() | color(dim),
+                  panel | size(HEIGHT, EQUAL, codeHeight));
+  }
   std::string neighbors;
   for (auto [a, b, p] : links)
     if (a == current || b == current)
@@ -202,14 +242,14 @@ Element FlowView::render(int width, int height, int depth, std::string direction
                 std::to_string(links.size()) + " edges" + (graph.truncated ? "  LIMIT" : "") +
                 "    ▶ exact  ▷ potential";
   return vbox(
-      text(header) | color(gold) | bold, vbox(std::move(rows)) | flex,
+      text(header) | color(gold) | bold, body | flex,
       text(" #" + std::to_string(current) + " " + s.name + "  " + s.type + neighbors) |
           color(pink) | bold,
       text(" " + s.position.file + ":" + std::to_string(s.position.line)) | color(blue),
       text(v.callContext.empty() ? " Root: " + graph.vertices.front().symbol.name
                                  : " via " + v.callContext.back()) |
           color(mint),
-      text(" j/k move  h/l follow  Space isolate  0 root  +/- depth  d dir  o edit  Esc back") |
+      text(" j/k move  h/l follow  p code  Space isolate  0 root  +/- depth  d dir  o edit  Esc") |
           color(dim));
 }
 } // namespace semgraph
