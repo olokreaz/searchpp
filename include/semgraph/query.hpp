@@ -49,6 +49,7 @@ public:
   explicit Query(const Storage &storage) : storage_(storage) {}
   std::vector<Symbol> search(const SymbolFilter & = {}) const;
   std::optional<Symbol> symbol(const std::string &) const;
+  std::vector<Symbol> symbolsAt(const Position &) const;
   std::vector<Edge> edges(const std::string &, Direction, const EdgeFilter & = {}) const;
   std::vector<Visit> walk(const std::string &, Direction, size_t depth,
                           const EdgeFilter & = {}) const;

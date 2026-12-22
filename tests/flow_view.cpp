@@ -1,4 +1,5 @@
 #include "../src/tui/flow_view.hpp"
+#include "../src/tui/source_cursor.hpp"
 #include <ftxui/dom/node.hpp>
 #include <stdexcept>
 
@@ -17,7 +18,7 @@ int main() {
   semgraph::FlowView view(std::move(graph));
   auto check = [](bool ok) {
     if (!ok)
-      throw std::runtime_error("flow viewport regression");
+      throw std::runtime_error("TUI navigation regression");
   };
   auto render = [&](int w, int h) {
     auto screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(w), ftxui::Dimension::Fixed(h));
@@ -38,4 +39,21 @@ int main() {
   view.home();
   check(view.selected().id == "field");
   check(render(40, 12).contains("#0 field"));
+  semgraph::Storage db(":memory:");
+  semgraph::Query query(db);
+  semgraph::SourceCursor cursor;
+  std::vector<std::string> lines = {"", "\tobj->a = transform(a);"};
+  cursor.reset({"b.cpp", 1, 1});
+  cursor.sync(query, "b.cpp", lines);
+  auto screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(80), ftxui::Dimension::Fixed(24));
+  ftxui::Render(screen, cursor.render(lines, 80, 24));
+  ftxui::Mouse click;
+  click.button = ftxui::Mouse::Left;
+  click.x = 8 + 4 + 5;
+  click.y = 2;
+  cursor.move(ftxui::Event::Mouse("", click), lines);
+  cursor.sync(query, "b.cpp", lines);
+  check(cursor.position().line == 2 && cursor.position().column == 7);
+  cursor.move(ftxui::Event::Character('w'), lines);
+  check(cursor.position().column == 11);
 }

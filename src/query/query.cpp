@@ -48,6 +48,25 @@ std::optional<TraversalState> advance(const TraversalState &current, const Edge 
   return next;
 }
 } // namespace
+std::vector<Symbol> Query::symbolsAt(const Position &pos) const {
+  Statement s(storage_.db(), R"(
+    WITH hits(id,priority) AS (
+      SELECT dst,0 FROM graph_edges WHERE file=?1 AND line=?2 AND col=?3 AND kind='References'
+      UNION ALL
+      SELECT id,1 FROM symbol_parts WHERE file=?1 AND line=?2 AND col=?3
+    )
+    SELECT s.* FROM hits JOIN symbol_catalog s ON s.id=hits.id
+    WHERE s.kind!='file' AND s.kind NOT LIKE 'flow-%'
+    GROUP BY s.id ORDER BY min(priority),s.name,s.id
+  )");
+  s.bind(1, pos.file);
+  s.bind(2, pos.line);
+  s.bind(3, pos.column);
+  std::vector<Symbol> result;
+  while (s.step())
+    result.push_back(readSymbol(s));
+  return result;
+}
 std::optional<FlowContext> advanceFlow(const FlowContext &current, const Edge &edge,
                                        Direction dir) {
   auto next = current;

@@ -1,6 +1,7 @@
 #include "semgraph/tui.hpp"
 #include "flow_view.hpp"
 #include "semgraph/filter.hpp"
+#include "source_cursor.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
@@ -132,9 +133,11 @@ void runTui(const Query &query) {
   std::vector<std::string> history;
   std::string selectedId, sourceFile;
   std::vector<std::string> sourceLines;
-  int selected = 0, relation = 0, sourceOffset = 0, sourceLine = 0, cursor = 0;
+  int selected = 0, relation = 0, cursor = 0;
   bool incoming = true, outgoing = true, searching = false, relationMode = false, help = false;
   bool pendingG = false, sourceMode = false;
+  SourceCursor sourceCursor;
+  std::string flowAnchor;
   auto stats = query.stats();
   std::optional<FlowView> flow;
   int depth = 10, direction = 0;
@@ -142,7 +145,7 @@ void runTui(const Query &query) {
     std::optional<semgraph::Direction> dir;
     if (direction)
       dir = direction == 1 ? semgraph::Direction::Incoming : semgraph::Direction::Outgoing;
-    auto slice = query.subgraph(selectedId, dir, depth,
+    auto slice = query.subgraph(flowAnchor, dir, depth,
                                 EdgeFilter::forRelation(RelationKind::ValueFlow), 120);
     if (!slice.vertices.empty())
       flow.emplace(std::move(slice));
@@ -186,7 +189,6 @@ void runTui(const Query &query) {
       selected = static_cast<int>(it - symbols.begin());
     expanded.clear();
     relation = 0;
-    sourceOffset = 0;
   };
   auto rebuild = [&] {
     rows.clear();
@@ -308,14 +310,14 @@ void runTui(const Query &query) {
       std::string line;
       while (std::getline(in, line))
         sourceLines.push_back(std::move(line));
-      sourceOffset = 0;
     }
-    if (pos.line != sourceLine) {
-      sourceLine = pos.line;
-      sourceOffset = 0;
+    auto sz = Terminal::Size();
+    if (sourceMode) {
+      sourceCursor.sync(query, sourceFile, sourceLines);
+      return sourceCursor.render(sourceLines, sz.dimx - 2, sz.dimy - 2) | color(normal) |
+             bgcolor(base) | border;
     }
-    int start =
-        std::clamp(pos.line - 4 + sourceOffset, 1, std::max(1, int(sourceLines.size()) - 8));
+    int start = std::clamp(pos.line - 4, 1, std::max(1, int(sourceLines.size()) - 8));
     for (int n = start; n < start + 9 && n <= int(sourceLines.size()); ++n) {
       auto row = hbox(text(" " + std::to_string(n) + "  ") | color(overlay),
                       text(sourceLines[n - 1]) | color(normal) | flex);
@@ -342,11 +344,13 @@ void runTui(const Query &query) {
                                    std::to_string(stats.lastRun->failed) + "  " +
                                    std::to_string(stats.lastRun->durationMs) + " ms"
                              : " No index run";
+    int available = std::max(2, sz.dimx - 3);
+    int leftWidth = available * ((tree->Focused() || (searching && relationMode)) ? 32 : 68) / 100;
     auto panels = hbox(
         vbox(title("Symbols · " + std::to_string(symbols.size()), menu->Focused() && !sourceMode),
              text(symbolSearch.empty() ? " / all symbols" : " / " + symbolSearch) | color(overlay),
-             menu->Render() | vscroll_indicator | frame | flex) |
-            flex,
+             menu->Render() | vscroll_indicator | yframe | flex) |
+            size(WIDTH, EQUAL, leftWidth),
         separator() | color(surface),
         vbox(title("Relations · " + std::string(directionLabel) + " · " +
                        std::to_string(rows.size()),
@@ -354,8 +358,8 @@ void runTui(const Query &query) {
              text(symbol ? " of: " + symbol->name : " No selected symbol") | color(teal),
              text(relationSearch.empty() ? " / all relations" : " / " + relationSearch) |
                  color(overlay),
-             tree->Render() | vscroll_indicator | frame | flex) |
-            flex);
+             tree->Render() | vscroll_indicator | yframe | flex) |
+            size(WIDTH, EQUAL, available - leftWidth));
     Elements layout{header,
                     text(run) | color(stats.lastRun && stats.lastRun->failed ? red : overlay),
                     separator() | color(surface)};
@@ -377,7 +381,7 @@ void runTui(const Query &query) {
                text(" f toggles value flow around the selected symbol (inputs and outputs)."),
                text(" o opens occurrence at EDITOR / VISUAL; O opens symbol "
                     "declaration."),
-               text(" p focuses source, d changes direction, r refreshes, + "
+               text(" p opens source cursor, d changes direction, r refreshes, + "
                     "loads more, q quits."),
                text(" ? or Esc closes help.") | color(overlay)) |
           bgcolor(surface) | border);
@@ -391,11 +395,11 @@ void runTui(const Query &query) {
       layout.push_back(queryLine);
     if (!status.empty())
       layout.push_back(text(" " + status) | color(peach));
-    layout.push_back(text(searching
-                              ? " Enter apply · Esc cancel · Up recall · Ctrl+U clear · F1 help"
-                              : " / search   v graph   j/k move   h/l expand   Enter follow   "
-                                "Ctrl+O back   o/O editor   ? help   q quit") |
-                     color(overlay));
+    layout.push_back(
+        text(searching ? " Enter apply · Esc cancel · Up recall · Ctrl+U clear · F1 help"
+                       : " / search   p source   v graph   j/k move   h/l expand   Enter follow   "
+                         "Ctrl+O back   o/O editor   ? help   q quit") |
+        color(overlay));
     return vbox(std::move(layout)) | color(normal) | bgcolor(base) | border;
   });
   auto app = CatchEvent(renderer, [&](Event event) {
@@ -435,7 +439,39 @@ void runTui(const Query &query) {
       }
       return true;
     }
+    if (sourceMode) {
+      if (event == Event::Escape || event == Event::Character('p') ||
+          event == Event::Character('q'))
+        sourceMode = false;
+      else if (event == Event::CtrlC)
+        screen.ExitLoopClosure()();
+      else if (event == Event::Character('o')) {
+        screen.WithRestoredIO([&] { status = openEditor(sourceCursor.position()); })();
+        sourceFile.clear();
+      } else if (event == Event::Character('v') || event == Event::Return) {
+        if (auto target = sourceCursor.target()) {
+          if (event == Event::Character('v')) {
+            flowAnchor = target->id;
+            loadFlow();
+          } else {
+            choose(target->id, true);
+            sourceMode = false;
+            tree->TakeFocus();
+            rebuild();
+          }
+        }
+      } else if (event == Event::Character('g')) {
+        if (pendingG)
+          sourceCursor.reset({sourceFile, 1, 1});
+        pendingG = !pendingG;
+        return true;
+      } else if (sourceCursor.move(event, sourceLines))
+        sourceCursor.sync(query, sourceFile, sourceLines);
+      pendingG = false;
+      return true;
+    }
     if (!help && !searching && event == Event::Character('v') && !selectedId.empty()) {
+      flowAnchor = selectedId;
       loadFlow();
       return true;
     }
@@ -520,7 +556,9 @@ void runTui(const Query &query) {
       return true;
     }
     if (event == Event::Character('p')) {
-      sourceMode = !sourceMode;
+      sourceCursor.reset(position());
+      sourceMode = true;
+      pendingG = false;
       return true;
     }
     if (event == Event::Character('d') || event == Event::F2) {
@@ -601,18 +639,9 @@ void runTui(const Query &query) {
     if (event == Event::Character('g') && !top)
       return true;
     if (delta || top || bottom) {
-      if (sourceMode) {
-        if (top)
-          sourceOffset = -sourceLine;
-        else if (bottom)
-          sourceOffset = int(sourceLines.size()) - sourceLine;
-        else
-          sourceOffset += delta;
-      } else {
-        auto &index = tree->Focused() ? relation : selected;
-        int count = tree->Focused() ? int(relations.size()) : int(labels.size());
-        index = std::clamp(top ? 0 : bottom ? count - 1 : index + delta, 0, std::max(0, count - 1));
-      }
+      auto &index = tree->Focused() ? relation : selected;
+      int count = tree->Focused() ? int(relations.size()) : int(labels.size());
+      index = std::clamp(top ? 0 : bottom ? count - 1 : index + delta, 0, std::max(0, count - 1));
       return true;
     }
     if (event == Event::Character('h') || event == Event::ArrowLeft) {

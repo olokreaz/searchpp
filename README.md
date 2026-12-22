@@ -87,9 +87,13 @@ Run `build/semgraph project.sqlite tui`. The dark Catppuccin Mocha palette disti
 | Ctrl+O | Return to previous symbol. |
 | `o/O` | Open source occurrence or symbol declaration in VISUAL, EDITOR, or vi. Vim/Neovim, Nano, Emacs and Code receive the source position. |
 | `v`, `f` | Open the interactive value-flow graph or toggle the flow tree. |
-| `p` | Focus source preview; j/k and Ctrl+D/U scroll it. |
+| `p` | Open the current source location in a full-screen cursor view. |
 | `d`, `r`, `+` | Change relation direction, refresh, load more results. |
 | `?`, F1, `q` | Help, quit. |
+
+The focused pane gets 68% of the available width. Tab switches panes. Long names are clipped within each pane.
+
+To browse an indexed file, search for `kind:file b.cpp` and press `p`. Click a token or move with `hjkl`, `w/b`, `0/$`, `gg/G` and Ctrl+D/U. Tabs display as four spaces. The footer identifies the declaration or reference at the cursor by file, line and byte column. Tab cycles candidates. Enter opens relations and `v` opens value flow for that symbol. Esc returns from the graph to the source cursor. Use `o` to edit at the cursor. Reindex after edits to keep positions accurate.
 
 The active relation anchor and direction are shown above the relationship tree. Search with `/` in that pane to filter its relationships using the same expression as the CLI; `of:` is optional there.
 

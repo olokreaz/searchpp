@@ -88,6 +88,8 @@ CREATE TABLE IF NOT EXISTS graph_edges(
 );
 CREATE INDEX IF NOT EXISTS graph_edge_src ON graph_edges(src,kind);
 CREATE INDEX IF NOT EXISTS graph_edge_dst ON graph_edges(dst,kind);
+CREATE INDEX IF NOT EXISTS graph_occurrence ON graph_edges(file,line,col,kind,dst);
+CREATE INDEX IF NOT EXISTS symbol_occurrence ON symbol_parts(file,line,col,id);
 CREATE TABLE IF NOT EXISTS unit_edges(
   unit TEXT REFERENCES units ON DELETE CASCADE,edge INTEGER REFERENCES graph_edges ON DELETE CASCADE,
   PRIMARY KEY(unit,edge)

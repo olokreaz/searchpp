@@ -44,6 +44,11 @@ int main(int argc, char **argv) {
   auto index = [&] { return indexProject(db, (dst / "compile_commands.json").string(), 2); };
   auto p = index();
   require(p.failed == 0 && p.done == 2, "index failed");
+  auto at = [&](int column) { return q.symbolsAt({(dst / "b.cpp").string(), 6, column}); };
+  require(at(8).size() == 1 && at(8).front().name == "demo::A::a", "field at cursor");
+  require(at(22).size() == 1 && at(22).front().kind == "param", "argument at cursor");
+  require(at(12).size() == 1 && at(12).front().name == "demo::transform", "callee at cursor");
+  require(at(10).empty(), "assignment is not a symbol");
   auto base = q.search({"demo::Base", "struct"});
   require(base.size() == 1, "dedup Base");
   auto over = q.search({"demo::overloaded"});
