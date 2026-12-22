@@ -1,15 +1,26 @@
 # Compact storage and incremental analysis
 
-Design proposal, December 2026. Production still uses schema 1 and the v4 extractor. The layout experiment below operates exclusively on temporary tables. No migration runs on startup as part of this proposal.
+## Implemented in schema 2
+
+New databases use numeric edge keys and compact TU ownership. Schema 1 remains supported. Use the [explicit copy migration](../README.md#upgrade-an-existing-index-without-clang) to upgrade. This is the first storage phase. The later scheduling, fact coverage, inference and alternative engine sections describe future work.
+
+- `facts` stores edge coordinates, flags, interned keys and a binary payload. `edge_strings` maps stable text to local integers. Insert and delete triggers count distinct key references once per fact and remove unreferenced keys. IDs are private and may be reused. `owners` is a WITHOUT ROWID table linking `unit_keys` to facts. Symbols, command records, FTS and dependency digests keep their existing representations.
+- The collector writes argument arrays and flow records directly to length-prefixed binary fields using LLVM ULEB128. Tag 1 encodes repeated text/type pairs and an optional constant with a presence byte. Tag 2 encodes operation, expression, detail, call site and call context. Empty arguments and decimal parameter ordinals retain their spelling. Compilation command JSON remains part of TU identity. Unknown legacy payloads that cannot round-trip exactly are retained verbatim.
+- `graph_edges` is a SQL view with decoded names and binary args in schema 2. The application installs a temporary `graph_relations` view with the `edge_json` function. Use the CLI or Query API for decoded metadata. Direct SQL consumers of schema 1 JSON must adapt. Argument filters can decode candidate metadata during queries. Query instances cache two prepared adjacency statements. Export orders all fields to break ties between occurrences.
+- Migration streams edge rows using a bounded dictionary cache and copies other tables inside SQLite. The input is attached with mode=ro. The staging database limits its main page count against free space at startup with a reserve of 10% capped at 512 MiB. This is not a forecast of the required size. Leave extra room for scratch, journals and concurrent disk use. The migration verifies every edge against the original ID, checks membership and counts, foreign keys and integrity, then closes the staged database and publishes by hard link. No checkpoint/resume yet.
+
+### Whole-file check
+
+On the historical self-index with 48,709 edges and 55,914 owner pairs, the original file occupied 159.7 MiB including 33.7 MiB of free pages. The new file occupied 37.7 MiB. The old snapshot predated the source-position indexes. A separate copy opened with the current schema 1 code used 138.2 MiB of live pages including those indexes. The original SHA-256 remained unchanged and JSON exports matched byte for byte. One local run of 10,000 adjacency queries returned 17,990 results in 0.168 s on the schema 1 copy and 0.178 s on schema 2. Query peak RSS was about 37 MiB on both. These measurements do not predict the size or latency of a different project.
 
 ## Decision and evidence
 
 Keep SQLite as the transactional owner of facts, provenance and search. First change the representation of the data. Treat traversal accelerators and inferred relations as disposable products of those facts. The first release should work from one database file plus SQLite's own journal files.
 
-Run the following on a small representative index with the SQLite CLI and dbstat. The script creates two temporary layouts and validates every decoded edge and ownership pair. Allow scratch disk for both layouts, sorting and verification. A long read transaction can also delay WAL checkpointing. Use an idle sample. Avoid running this experiment on the reported 30 GB database without a disk budget.
+Run the following on a small representative **schema 1** index with the SQLite CLI and dbstat. The script creates two temporary layouts and validates every decoded edge and ownership pair. Allow scratch disk for both layouts, sorting and verification. A long read transaction can also delay WAL checkpointing. Use an idle sample. Avoid running this experiment on the reported 30 GB database without a disk budget.
 
 ```sh
-sqlite3 -readonly build/value-flow.sqlite < tests/storage-layout.sql
+sqlite3 -readonly legacy.sqlite < tests/storage-layout.sql
 ```
 
 | Local snapshot | Edges | TU–edge pairs | Text layout KiB | Integer layout KiB | Dictionary KiB | Total reduction |
@@ -92,7 +103,7 @@ For Interface::foo(void-like data) → Impl::foo(p) → p.Get() → cast to A* �
 
 Compute MayRepresent and MayWrite on demand. Retain the query's call-site pairing and intersect compatible ownership at each step. Cross-TU calls need a compatible build configuration and symbol binding, not one shared TU. Keep alternate implementations separate. Bound depth, states and output size, and surface truncation or missing evidence. Use a worklist for recursive summaries. Propagate changes to callers only when the exported summary changes. Cache bounded results keyed by configuration, rule version, query and input revisions. Invalidate negative answers on new matching facts or overrides too. Start with generation-wide cache invalidation for correctness.
 
-## Rollout and acceptance
+## Original rollout goals and remaining acceptance criteria
 
 1. Collect read-only size breakdowns, cold and warm runs, a single-source edit and a common-header edit. Record frontend count, wall time, peak RSS, WAL peak and p50/p95 point lookup, traversal and source navigation.
 2. Add a storage adapter behind Query. Compare decoded rows, owner sets, canonical symbols, overload IDs, argument filters, graph contexts, paths and normalized exports against schema 1. Run identical workloads on both stores. Count SQL queries per traversal to catch decoding regressions.

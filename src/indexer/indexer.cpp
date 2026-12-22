@@ -1,4 +1,5 @@
 #include "semgraph/indexer.hpp"
+#include "semgraph/payload.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -207,31 +208,30 @@ public:
     return key;
   }
   template <class Call> std::string arguments(const Call *call, unsigned offset = 0) {
-    llvm::json::Array list;
+    auto list = payload::calls();
     for (unsigned i = offset; i < call->getNumArgs(); ++i) {
       auto *a = call->getArg(i);
       auto text = Lexer::getSourceText(CharSourceRange::getTokenRange(a->getSourceRange()),
                                        ctx->getSourceManager(), ctx->getLangOpts());
-      llvm::json::Object obj{{"text", llvm::json::fixUTF8(text)},
-                             {"type", a->getType().getAsString()}};
+      std::optional<std::string> value;
       Expr::EvalResult result;
       if (auto *literal = dyn_cast<StringLiteral>(a->IgnoreParenImpCasts());
           literal && (literal->isOrdinary() || literal->isUTF8())) {
-        obj["value"] = llvm::json::fixUTF8(literal->getBytes());
+        value = llvm::json::fixUTF8(literal->getBytes());
       } else if (!a->isValueDependent() && !a->isTypeDependent() &&
                  a->EvaluateAsRValue(result, *ctx)) {
         llvm::SmallString<32> v;
         if (result.Val.isInt()) {
           result.Val.getInt().toString(v, 10);
-          obj["value"] = v.str().str();
+          value = v.str().str();
         } else if (result.Val.isFloat()) {
           result.Val.getFloat().toString(v);
-          obj["value"] = v.str().str();
+          value = v.str().str();
         }
       }
-      list.push_back(std::move(obj));
+      payload::append(list, llvm::json::fixUTF8(text), a->getType().getAsString(), value);
     }
-    return llvm::formatv("{0}", llvm::json::Value(std::move(list))).str();
+    return list;
   }
   bool handleDeclOccurrence(const Decl *d, SymbolRoleSet roles,
                             llvm::ArrayRef<SymbolRelation> relations, SourceLocation loc,
@@ -358,17 +358,9 @@ class ValueFlowBuilder {
     if (from.empty() || to.empty() || from == to)
       return;
     auto p = c.pos(site->getExprLoc());
-    llvm::json::Object metadata{{"operation", std::move(operation)},
-                                {"expression", c.expressionText(site)}};
-    if (!detail.empty())
-      metadata["detail"] = std::move(detail);
-    if (!callsite.empty()) {
-      metadata["callsite"] = std::move(callsite);
-      metadata["call_context"] = std::move(callContext);
-    }
     c.edge(from, to, RelationKind::ValueFlow, p, site->getType().getAsString(),
-           llvm::formatv("{0}", llvm::json::Value(std::move(metadata))).str(), potential,
-           c.owner(context, p));
+           payload::flow(operation, c.expressionText(site), detail, callsite, callContext),
+           potential, c.owner(context, p));
   }
 
   std::pair<std::string, std::string> callsite(const Expr *call, const Decl *context) {

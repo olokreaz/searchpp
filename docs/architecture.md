@@ -19,7 +19,7 @@ Each compilation database entry has a SHA-256 identity derived from the canonica
 
 - `units` and `dependencies` track successful commands and transitively loaded files. The dependency fingerprints use the actual Clang source buffers when available.
 - `symbol_parts` preserves per-TU declaration/definition provenance. A sorted covering index selects the best location (definition first) for every affected symbol ID. `symbol_catalog` materializes the deduplicated result and is maintained with an FTS5 trigram index.
-- `graph_edges` stores each unique relationship occurrence once, with indexes on source and destination. `unit_edges` maps it to contributing commands.
+- Schema 2 stores unique edges in `facts` and TU membership in `owners`. The `graph_edges` and `unit_edges` views expose textual keys. Schema 1 uses the original tables. See [compact storage](storage-design.md) for payload details.
 - `index_run` records the most recent run's counts, duration and process peak RSS.
 
 Replacing a contribution removes its old provenance, inserts its new records, refreshes the affected canonical symbols, and drops edges with no remaining owners in one SQLite transaction. Graph readers see committed data. Commands removed from the database are cleaned up. When a replacement command for the same source fails, its previous contribution is preserved until successful reindexing. There is one serialized SQLite writer in the parallel indexing process. Active workers release ASTs and their collected TU data after commit.
@@ -42,7 +42,7 @@ Indexing is driven explicitly by running the CLI again. This design supports lat
 | PassesArgument | Directly referenced argument symbol (otherwise calling context) → formal parameter |
 | Initializes | Declaring context/constructor → variable or field |
 
-Clang Index provides declaration, definition, reference, read/write, inheritance and override roles. The AST visitor adds call sites, template instantiations, construction, arguments and initialization relationships. Source positions are physical, one-based line and column with expansion locations for macro uses. Call arguments are JSON arrays of the expression spelling, static type and evaluated integer, floating-point or ordinary string constant where possible. PassesArgument records the argument ordinal and calling context.
+Clang Index provides declaration, definition, reference, read/write, inheritance and override roles. The AST visitor adds call sites, template instantiations, construction, arguments and initialization relationships. Source positions are physical, one-based line and column with expansion locations for macro uses. At the query boundary call arguments are JSON arrays of the expression spelling, static type and evaluated integer, floating-point or ordinary string constant where possible. PassesArgument records the argument ordinal and calling context.
 
 The index uses full Clang USRs, disambiguates location-qualified USRs by canonical file path, qualifies internal-linkage symbols by command, and merges parameter redeclarations by function and ordinal. Kind suffixes identify templates, partial specializations and specializations. Type nodes represent canonical Clang types. Macro identities use Clang macro USRs and physical definition paths.
 

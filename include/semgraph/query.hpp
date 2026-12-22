@@ -1,6 +1,7 @@
 #pragma once
 #include "semgraph/storage.hpp"
 #include <functional>
+#include <memory>
 #include <optional>
 namespace semgraph {
 struct SymbolFilter {
@@ -43,10 +44,12 @@ struct Visit {
 };
 class Query {
   const Storage &storage_;
+  struct Cache;
+  std::shared_ptr<Cache> cache_;
   std::vector<Edge> rawEdges(const std::string &, Direction, const EdgeFilter &) const;
 
 public:
-  explicit Query(const Storage &storage) : storage_(storage) {}
+  explicit Query(const Storage &storage);
   std::vector<Symbol> search(const SymbolFilter & = {}) const;
   std::optional<Symbol> symbol(const std::string &) const;
   std::vector<Symbol> symbolsAt(const Position &) const;

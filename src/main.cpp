@@ -1,6 +1,7 @@
 #include "semgraph/filter.hpp"
 #include "semgraph/indexer.hpp"
 #include "semgraph/ipc.hpp"
+#include "semgraph/migrate.hpp"
 #include "semgraph/query.hpp"
 #include "semgraph/tui.hpp"
 #include <chrono>
@@ -14,6 +15,7 @@ using namespace semgraph;
 int main(int argc, char **argv) try {
   if (argc < 3) {
     std::cerr << "Usage: semgraph DB index compile_commands.json [jobs]\n"
+              << "       semgraph OLD_DB migrate NEW_DB\n"
               << "       semgraph DB search [text] [kind] [file] [limit]\n"
               << "       semgraph DB query symbols [expression]\n"
               << "       semgraph DB query relations of:NAME [expression]\n"
@@ -25,6 +27,12 @@ int main(int argc, char **argv) try {
               << "       semgraph DB flow SYMBOL [in|out|both] [depth] [text|dot] [max-nodes]\n"
               << "       semgraph DB stats|export|tui|bench\n";
     return 1;
+  }
+  if (std::string_view(argv[2]) == "migrate") {
+    if (argc != 4)
+      throw std::invalid_argument("Usage: semgraph OLD_DB migrate NEW_DB");
+    migrateIndex(argv[1], argv[3]);
+    return 0;
   }
   Storage db(argv[1]);
   Query q(db);

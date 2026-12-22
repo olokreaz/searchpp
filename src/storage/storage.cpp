@@ -1,4 +1,6 @@
 #include "semgraph/storage.hpp"
+#include "compact.hpp"
+#include "semgraph/payload.hpp"
 #include <fstream>
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/SHA256.h>
@@ -18,7 +20,7 @@ void bindEdge(Statement &statement, const Edge &edge, int at = 1) {
   statement.bind(at++, edge.position.column);
   statement.bind(at++, edge.context);
   statement.bind(at++, edge.type);
-  statement.bind(at++, edge.arguments);
+  statement.bind(at++, payload::json(edge.arguments));
   statement.bind(at, edge.potential);
 }
 } // namespace
@@ -31,6 +33,10 @@ Statement::~Statement() {
 void Statement::bind(int i, std::string_view s) {
   check(sqlite3_bind_text(stmt_, i, s.empty() ? "" : s.data(), static_cast<int>(s.size()),
                           SQLITE_TRANSIENT),
+        sqlite3_db_handle(stmt_));
+}
+void Statement::bindBlob(int i, std::string_view s) {
+  check(sqlite3_bind_blob64(stmt_, i, s.empty() ? "" : s.data(), s.size(), SQLITE_TRANSIENT),
         sqlite3_db_handle(stmt_));
 }
 void Statement::bind(int i, long long n) {
@@ -51,13 +57,15 @@ void Statement::reset() {
 }
 std::string Statement::str(int i) const {
   auto p = sqlite3_column_text(stmt_, i);
-  return p ? reinterpret_cast<const char *>(p) : "";
+  return p ? std::string(reinterpret_cast<const char *>(p), sqlite3_column_bytes(stmt_, i)) : "";
 }
 long long Statement::integer(int i) const {
   return sqlite3_column_int64(stmt_, i);
 }
 Storage::Storage(const std::string &path) {
-  if (sqlite3_open(path.c_str(), &db_) != SQLITE_OK) {
+  if (sqlite3_open_v2((path.starts_with("file:") ? "./" + path : path).c_str(), &db_,
+                      SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_URI,
+                      nullptr) != SQLITE_OK) {
     std::string error = sqlite3_errmsg(db_);
     sqlite3_close(db_);
     throw std::runtime_error(error);
@@ -70,16 +78,30 @@ Storage::Storage(const std::string &path) {
       version.step();
       schemaVersion = static_cast<int>(version.integer(0));
     }
-    if (schemaVersion > 1)
+    if (schemaVersion > 2)
       throw std::runtime_error("Index schema is newer than this executable");
+    Statement existing(db_, "SELECT count(*) FROM sqlite_master WHERE type='table'");
+    existing.step();
+    compact_ = schemaVersion == 2 || (schemaVersion == 0 && existing.integer(0) == 0);
+    existing.reset();
+    exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; BEGIN;");
     exec(R"SQL(
-PRAGMA journal_mode=WAL;
-PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS units(id TEXT PRIMARY KEY, file TEXT, command TEXT);
 CREATE TABLE IF NOT EXISTS index_run(singleton INTEGER PRIMARY KEY CHECK(singleton=1),total INT,done INT,skipped INT,failed INT,duration_ms INT,peak_rss_kib INT);
 CREATE TABLE IF NOT EXISTS dependencies(unit TEXT REFERENCES units ON DELETE CASCADE, path TEXT, digest TEXT, PRIMARY KEY(unit,path));
 CREATE TABLE IF NOT EXISTS symbol_parts(unit TEXT REFERENCES units ON DELETE CASCADE,id TEXT,name TEXT,kind TEXT,type TEXT,file TEXT,line INT,col INT,definition INT,PRIMARY KEY(unit,id,file,line,col,definition));
 CREATE INDEX IF NOT EXISTS symbol_canonical ON symbol_parts(id,definition DESC,file,line,col,unit);
+CREATE INDEX IF NOT EXISTS symbol_occurrence ON symbol_parts(file,line,col,id);
+)SQL");
+    if (compact_) {
+      if (schemaVersion == 0)
+        createCompact(*this);
+      setupPayloadFunctions(db_);
+      exec("CREATE TEMP VIEW graph_relations AS SELECT "
+           "src,dst,kind,file,line,col,context,type,edge_json(args) AS args,potential FROM "
+           "graph_edges");
+    } else
+      exec(R"SQL(
 CREATE TABLE IF NOT EXISTS graph_edges(
   id INTEGER PRIMARY KEY,
   src TEXT NOT NULL,dst TEXT NOT NULL,kind TEXT NOT NULL,file TEXT NOT NULL,
@@ -89,13 +111,14 @@ CREATE TABLE IF NOT EXISTS graph_edges(
 CREATE INDEX IF NOT EXISTS graph_edge_src ON graph_edges(src,kind);
 CREATE INDEX IF NOT EXISTS graph_edge_dst ON graph_edges(dst,kind);
 CREATE INDEX IF NOT EXISTS graph_occurrence ON graph_edges(file,line,col,kind,dst);
-CREATE INDEX IF NOT EXISTS symbol_occurrence ON symbol_parts(file,line,col,id);
 CREATE TABLE IF NOT EXISTS unit_edges(
   unit TEXT REFERENCES units ON DELETE CASCADE,edge INTEGER REFERENCES graph_edges ON DELETE CASCADE,
   PRIMARY KEY(unit,edge)
 );
 CREATE INDEX IF NOT EXISTS unit_edges_edge ON unit_edges(edge);
 CREATE VIEW IF NOT EXISTS graph_relations AS SELECT src,dst,kind,file,line,col,context,type,args,potential FROM graph_edges;
+)SQL");
+    exec(R"SQL(
 CREATE VIEW IF NOT EXISTS symbols AS SELECT id,name,kind,type,file,line,col,definition FROM
 (SELECT *,row_number() OVER(PARTITION BY id ORDER BY definition DESC,file,line,col,unit) AS rn FROM symbol_parts) WHERE rn=1;
 CREATE TABLE IF NOT EXISTS symbol_catalog(id TEXT UNIQUE NOT NULL,name TEXT,kind TEXT,type TEXT,file TEXT,line INT,col INT,definition INT);
@@ -114,24 +137,25 @@ END;
 CREATE TEMP TABLE affected_symbols(id TEXT PRIMARY KEY);
 CREATE TEMP TABLE affected_edges(id INTEGER PRIMARY KEY);
 )SQL");
-    if (schemaVersion == 0) {
+    if (schemaVersion == 0 && !compact_) {
       exec("INSERT INTO symbol_catalog SELECT * FROM symbols WHERE NOT EXISTS(SELECT 1 FROM "
            "symbol_catalog)");
       Statement legacy(db_, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='edge_parts'");
       if (legacy.step()) {
         exec(R"SQL(
-BEGIN IMMEDIATE;
+
 INSERT OR IGNORE INTO graph_edges(src,dst,kind,file,line,col,context,type,args,potential)
 SELECT src,dst,kind,file,line,col,context,type,args,potential FROM edge_parts;
 INSERT OR IGNORE INTO unit_edges
 SELECT p.unit,g.id FROM edge_parts p JOIN graph_edges g
 USING(src,dst,kind,file,line,col,context,type,args,potential);
 PRAGMA user_version=1;
-COMMIT;
+
 )SQL");
       } else
         exec("PRAGMA user_version=1");
     }
+    exec("COMMIT");
   } catch (...) {
     sqlite3_close(db_);
     throw;
@@ -174,6 +198,16 @@ WHERE symbol_catalog.name IS NOT excluded.name OR symbol_catalog.kind IS NOT exc
    OR symbol_catalog.line IS NOT excluded.line OR symbol_catalog.col IS NOT excluded.col
    OR symbol_catalog.definition IS NOT excluded.definition;
 DELETE FROM affected_symbols;
+)SQL");
+  exec(
+      compact_
+          ? R"SQL(
+DELETE FROM facts WHERE id IN (
+  SELECT a.id FROM affected_edges a WHERE NOT EXISTS(SELECT 1 FROM owners u WHERE u.edge=a.id)
+);
+DELETE FROM affected_edges;
+)SQL"
+          : R"SQL(
 DELETE FROM graph_edges WHERE id IN (
   SELECT a.id FROM affected_edges a WHERE NOT EXISTS(SELECT 1 FROM unit_edges u WHERE u.edge=a.id)
 );
@@ -226,23 +260,28 @@ void Storage::replace(const Unit &u) {
         db_, "INSERT OR IGNORE INTO affected_symbols SELECT id FROM symbol_parts WHERE unit=?");
     affected.bind(1, u.id);
     affected.step();
-    Statement e(
-        db_,
-        "INSERT OR IGNORE INTO graph_edges(src,dst,kind,file,line,col,context,type,args,potential) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?)");
-    Statement link(db_, R"SQL(
+    if (compact_) {
+      CompactWriter writer(db_);
+      for (const auto &edge : u.edges)
+        writer.write(edge, u.id);
+    } else {
+      Statement e(db_, "INSERT OR IGNORE INTO "
+                       "graph_edges(src,dst,kind,file,line,col,context,type,args,potential) "
+                       "VALUES(?,?,?,?,?,?,?,?,?,?)");
+      Statement link(db_, R"SQL(
 INSERT OR IGNORE INTO unit_edges
 SELECT ?,id FROM graph_edges WHERE src=? AND dst=? AND kind=? AND file=? AND line=? AND col=?
   AND context=? AND type=? AND args=? AND potential=?
 )SQL");
-    for (auto &r : u.edges) {
-      bindEdge(e, r);
-      e.step();
-      e.reset();
-      link.bind(1, u.id);
-      bindEdge(link, r, 2);
-      link.step();
-      link.reset();
+      for (auto &r : u.edges) {
+        bindEdge(e, r);
+        e.step();
+        e.reset();
+        link.bind(1, u.id);
+        bindEdge(link, r, 2);
+        link.step();
+        link.reset();
+      }
     }
     refreshGraph();
     exec("COMMIT");
@@ -273,8 +312,9 @@ bool Storage::current(const std::string &id, const std::string &command) const {
   return s.step();
 }
 Stats Storage::stats() const {
-  Statement s(db_, "SELECT (SELECT count(*) FROM units),(SELECT count(*) FROM "
-                   "symbol_catalog),(SELECT count(*) FROM graph_edges)");
+  Statement s(db_, std::string("SELECT (SELECT count(*) FROM units),(SELECT count(*) FROM "
+                               "symbol_catalog),(SELECT count(*) FROM ") +
+                       (compact_ ? "facts)" : "graph_edges)"));
   s.step();
   Stats result{s.integer(0), s.integer(1), s.integer(2)};
   Statement last(

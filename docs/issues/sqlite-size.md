@@ -1,5 +1,7 @@
 # Open issue — SQLite index reached 30 GB on a large project
 
+Schema 2 implements edge interning, binary call and flow metadata, compact ownership and an explicit schema 1 migration. See [measured results](../storage-design.md). The reported 30 GB project remains unmeasured.
+
 One user reported an approximately 30 GB database. Its TU count, ValueFlow coverage and size breakdown are unknown. Measure these before attributing the growth to a particular feature.
 
 On a separate self-index snapshot with 48,709 edges, the unique index on graph_edges occupied 46.9 MiB, the rows occupied 29.9 MiB and the database had 33.7 MiB of free pages. The unique key repeats textual endpoints, file paths, context, type and arguments. These measurements predate the source-position indexes.

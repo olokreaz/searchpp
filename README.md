@@ -27,6 +27,22 @@ ctest --test-dir build --output-on-failure
 
 If Conan is provided through uv, replace `conan` with `uvx --from conan conan`. To build the CLI/core with no FTXUI dependency, use a separate build directory, `-DSEMGRAPH_TUI=OFF` and omit the Conan toolchain. The build targets the installed LLVM/Clang 23.1 API. CMake locates Clang builtin headers using the compiler resource directory. Override it with `-DSEMGRAPH_CLANG_RESOURCE_DIR=/path/to/clang/resource-dir` if needed.
 
+## Upgrade an existing index without Clang
+
+New databases use schema 2. Schema 1 remains readable and writable in its original format. To get compact storage, stop writers and choose an unused output path. The destination directory must support hard links and have room for the second database, journal and temporary files. SQLite may create WAL sidecars when reading a WAL database.
+
+```sh
+sqlite3 -readonly project.sqlite 'PRAGMA user_version'
+# Run migrate only if the result is 1.
+build/semgraph project.sqlite migrate project-v2.sqlite
+build/semgraph project-v2.sqlite stats
+build/semgraph project-v2.sqlite tui
+```
+
+Migration opens the input read-only, copies one snapshot, checks decoded edges, TU ownership, counts, foreign keys and integrity, then publishes the new file without overwriting existing files. Keep the original for rollback. Use the new path for subsequent commands, including incremental indexing with the original compilation database. Migration does not read the C++ sources or run Clang. It preserves existing data and cannot recover facts absent from an older extractor.
+
+The copy is a single operation. After a hard interruption, check for abandoned `.semgraph-migrate-*` directories beside the destination before retrying. There is no resume support. An ordinary failure cleans up staging. See [storage and verification](docs/storage-design.md).
+
 ## Index a project
 
 Generate a compilation database using the project's own build configuration (for CMake, `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`). The included fixture is also a buildable C++ project.
@@ -189,7 +205,7 @@ The active relation anchor and direction are shown above the relationship tree. 
 
 ## Value-flow graphs
 
-Trace values through assignments, field reads and writes, casts, computed expressions, arguments and function returns. Reindex after upgrading the indexer, then use:
+Trace values through assignments, field reads and writes, casts, computed expressions, arguments and function returns. If the index predates ValueFlow extraction, run index once to collect the missing facts. To inspect an existing flow graph, use
 
 ```sh
 build/semgraph project.sqlite flow 'demo::A::a' both 10 dot > a-flow.dot

@@ -12,6 +12,7 @@ public:
   Statement(const Statement &) = delete;
   void bind(int, std::string_view);
   void bind(int, long long);
+  void bindBlob(int, std::string_view);
   bool step();
   void reset();
   std::string str(int) const;
@@ -19,6 +20,7 @@ public:
 };
 class Storage {
   sqlite3 *db_{};
+  bool compact_{};
   void removeParts(const std::string &);
   void refreshGraph();
 

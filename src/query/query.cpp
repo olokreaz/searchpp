@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <limits>
 #include <llvm/Support/JSON.h>
+#include <mutex>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -148,19 +149,37 @@ std::optional<Symbol> Query::symbol(const std::string &id) const {
     return readSymbol(s);
   return {};
 }
+// Reuse the two hot adjacency statements. Parameterized argument filters have
+// variable arity and stay uncached to bound memory.
+// Scalar subqueries keep STAT4 builds from recompiling the join plan on every bind.
+struct Query::Cache {
+  std::mutex mutex;
+  std::optional<Statement> incoming, outgoing;
+};
+Query::Query(const Storage &storage) : storage_(storage), cache_(std::make_shared<Cache>()) {}
 std::vector<Edge> Query::rawEdges(const std::string &id, Direction dir, const EdgeFilter &f) const {
   std::string sql = "SELECT * FROM graph_relations WHERE ";
-  sql += dir == Direction::Outgoing ? "src=?" : "dst=?";
-  sql += " AND (?='' OR kind=?) AND (?='' OR instr(args,?)>0) AND (?<0 OR "
-         "potential=?) AND instr(file,?)>0";
+  sql += dir == Direction::Outgoing ? "src=(SELECT ?)" : "dst=(SELECT ?)";
+  sql += " AND (?='' OR kind=(SELECT ?)) AND (?='' OR instr(args,?)>0) AND (?<0 OR "
+         "potential=(SELECT ?)) AND instr(file,?)>0";
   auto arguments = f.argumentMatches;
   if (f.argumentMatch)
     arguments.push_back(*f.argumentMatch);
   for (size_t i = 0; i < arguments.size(); ++i)
     sql += " AND json_extract(CASE WHEN json_valid(args) THEN args ELSE 'null' "
            "END,?)=?";
-  sql += " ORDER BY kind,file,line,col LIMIT ?";
-  Statement s(storage_.db(), sql);
+  sql += " ORDER BY kind,file,line,col,src,dst,context,type,args,potential LIMIT (SELECT ?)";
+  std::optional<Statement> local;
+  std::unique_lock lock(cache_->mutex, std::defer_lock);
+  if (arguments.empty())
+    lock.lock();
+  auto &slot = arguments.empty()
+                   ? (dir == Direction::Outgoing ? cache_->outgoing : cache_->incoming)
+                   : local;
+  if (!slot)
+    slot.emplace(storage_.db(), sql);
+  auto &s = *slot;
+  s.reset();
   s.bind(1, id);
   s.bind(2, f.kind);
   s.bind(3, f.kind);
@@ -368,7 +387,8 @@ void Query::visitSymbols(const std::function<void(const Symbol &)> &visitor) con
     visitor(readSymbol(s));
 }
 void Query::visitEdges(const std::function<void(const Edge &)> &visitor) const {
-  Statement s(storage_.db(), "SELECT * FROM graph_relations ORDER BY src,dst,kind,file,line,col");
+  Statement s(storage_.db(), "SELECT * FROM graph_relations ORDER BY "
+                             "src,dst,kind,file,line,col,context,type,args,potential");
   while (s.step())
     visitor(readEdge(s));
 }
