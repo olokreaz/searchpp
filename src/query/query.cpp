@@ -1,4 +1,5 @@
 #include "semgraph/query.hpp"
+#include "semgraph/filter.hpp"
 #include <algorithm>
 #include <limits>
 #include <llvm/Support/JSON.h>
@@ -101,6 +102,15 @@ std::optional<FlowContext> advanceFlow(const FlowContext &current, const Edge &e
   }
   return next;
 }
+std::vector<Symbol> Query::named(const std::string &name, size_t limit) const {
+  Statement stmt(storage_.db(), "SELECT * FROM symbol_catalog WHERE name=? ORDER BY id LIMIT ?");
+  stmt.bind(1, name);
+  stmt.bind(2, limit ? static_cast<long long>(limit) : -1LL);
+  std::vector<Symbol> matches;
+  while (stmt.step())
+    matches.push_back(readSymbol(stmt));
+  return matches;
+}
 std::vector<Symbol> Query::search(const SymbolFilter &f) const {
   auto chars = std::count_if(f.text.begin(), f.text.end(),
                              [](unsigned char c) { return (c & 0xc0) != 0x80; });
@@ -157,11 +167,23 @@ struct Query::Cache {
   std::optional<Statement> incoming, outgoing;
 };
 Query::Query(const Storage &storage) : storage_(storage), cache_(std::make_shared<Cache>()) {}
-std::vector<Edge> Query::rawEdges(const std::string &id, Direction dir, const EdgeFilter &f) const {
+std::vector<Edge> Query::rawEdges(const std::string &id, Direction dir, const EdgeFilter &f,
+                                  const RelationFilter *filter) const {
   std::string sql = "SELECT * FROM graph_relations WHERE ";
   sql += dir == Direction::Outgoing ? "src=(SELECT ?)" : "dst=(SELECT ?)";
   sql += " AND (?='' OR kind=(SELECT ?)) AND (?='' OR instr(args,?)>0) AND (?<0 OR "
          "potential=(SELECT ?)) AND instr(file,?)>0";
+  bool target = filter && (!filter->target.empty() || !filter->targetKind.empty() ||
+                           !filter->targetType.empty());
+  bool context = filter && !filter->context.empty();
+  if (target) {
+    sql += " AND EXISTS(SELECT 1 FROM symbol_catalog t WHERE t.id=graph_relations.";
+    sql += dir == Direction::Incoming ? "src" : "dst";
+    sql += " AND instr(t.name,?)>0 AND (?='' OR t.kind=?) AND instr(t.type,?)>0)";
+  }
+  if (context)
+    sql += " AND EXISTS(SELECT 1 FROM symbol_catalog c WHERE c.id=graph_relations.context AND "
+           "instr(c.name,?)>0)";
   auto arguments = f.argumentMatches;
   if (f.argumentMatch)
     arguments.push_back(*f.argumentMatch);
@@ -171,11 +193,11 @@ std::vector<Edge> Query::rawEdges(const std::string &id, Direction dir, const Ed
   sql += " ORDER BY kind,file,line,col,src,dst,context,type,args,potential LIMIT (SELECT ?)";
   std::optional<Statement> local;
   std::unique_lock lock(cache_->mutex, std::defer_lock);
-  if (arguments.empty())
+  bool reusable = arguments.empty() && !target && !context;
+  if (reusable)
     lock.lock();
-  auto &slot = arguments.empty()
-                   ? (dir == Direction::Outgoing ? cache_->outgoing : cache_->incoming)
-                   : local;
+  auto &slot =
+      reusable ? (dir == Direction::Outgoing ? cache_->outgoing : cache_->incoming) : local;
   if (!slot)
     slot.emplace(storage_.db(), sql);
   auto &s = *slot;
@@ -190,6 +212,14 @@ std::vector<Edge> Query::rawEdges(const std::string &id, Direction dir, const Ed
   s.bind(7, potential);
   s.bind(8, f.file);
   int next = 9;
+  if (target) {
+    s.bind(next++, filter->target);
+    s.bind(next++, filter->targetKind);
+    s.bind(next++, filter->targetKind);
+    s.bind(next++, filter->targetType);
+  }
+  if (context)
+    s.bind(next++, filter->context);
   for (const auto &a : arguments) {
     using Field = EdgeFilter::Argument::Field;
     auto field = a.field == Field::Constant ? "value" : a.field == Field::Text ? "text" : "type";

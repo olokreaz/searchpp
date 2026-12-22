@@ -21,3 +21,7 @@ if(SEMGRAPH_NVIM)
     set_tests_properties(neovim_ipc PROPERTIES FIXTURES_REQUIRED migration_db TIMEOUT 20)
   endif()
 endif()
+
+add_executable(backend_tests backend.cpp)
+target_link_libraries(backend_tests PRIVATE ipc)
+add_test(NAME database_ipc COMMAND backend_tests ${CMAKE_CURRENT_BINARY_DIR}/backend.sqlite)

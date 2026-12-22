@@ -46,11 +46,15 @@ class Query {
   const Storage &storage_;
   struct Cache;
   std::shared_ptr<Cache> cache_;
-  std::vector<Edge> rawEdges(const std::string &, Direction, const EdgeFilter &) const;
+  std::vector<Edge> rawEdges(const std::string &, Direction, const EdgeFilter &,
+                             const struct RelationFilter * = nullptr) const;
+  friend std::vector<Edge> matchingRelations(const Query &, const std::string &, Direction,
+                                             const struct RelationFilter &);
 
 public:
   explicit Query(const Storage &storage);
   std::vector<Symbol> search(const SymbolFilter & = {}) const;
+  std::vector<Symbol> named(const std::string &name, size_t limit) const;
   std::optional<Symbol> symbol(const std::string &) const;
   std::vector<Symbol> symbolsAt(const Position &) const;
   std::vector<Edge> edges(const std::string &, Direction, const EdgeFilter & = {}) const;

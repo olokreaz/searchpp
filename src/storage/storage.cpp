@@ -89,6 +89,12 @@ Storage::Storage(const std::string &path, Mode mode) {
       if (compact_)
         setupPayloadFunctions(db_);
       exec("PRAGMA query_only=ON");
+      // Fail at startup if a different SQLite application uses the same user_version.
+      Statement(db_,
+                "SELECT id,name,kind,type,file,line,col,definition FROM symbol_catalog LIMIT 0");
+      Statement(db_, "SELECT src,dst,kind,file,line,col,context,type,args,potential FROM "
+                     "graph_relations LIMIT 0");
+      Statement(db_, "SELECT unit,path,digest FROM dependencies LIMIT 0");
       return;
     }
     Statement existing(db_, "SELECT count(*) FROM sqlite_master WHERE type='table'");
@@ -131,6 +137,7 @@ CREATE VIEW IF NOT EXISTS symbols AS SELECT id,name,kind,type,file,line,col,defi
 (SELECT *,row_number() OVER(PARTITION BY id ORDER BY definition DESC,file,line,col,unit) AS rn FROM symbol_parts) WHERE rn=1;
 CREATE TABLE IF NOT EXISTS symbol_catalog(id TEXT UNIQUE NOT NULL,name TEXT,kind TEXT,type TEXT,file TEXT,line INT,col INT,definition INT);
 CREATE INDEX IF NOT EXISTS catalog_kind ON symbol_catalog(kind);
+CREATE INDEX IF NOT EXISTS catalog_name ON symbol_catalog(name);
 CREATE VIRTUAL TABLE IF NOT EXISTS symbol_search USING fts5(name,content='symbol_catalog',content_rowid='rowid',tokenize='trigram');
 CREATE TRIGGER IF NOT EXISTS catalog_insert AFTER INSERT ON symbol_catalog BEGIN
   INSERT INTO symbol_search(rowid,name) VALUES(new.rowid,new.name);

@@ -179,6 +179,10 @@ sg flow "$param" out 10 text 100
 
 For large databases see [Open issue on SQLite index size and read-only diagnostics](docs/issues/sqlite-size.md).
 
+## IPC backend
+
+Use `build/semgraph project.sqlite serve` to connect an independent client. See the [JSON-RPC contract, limits and examples](docs/ipc.md). The server opens an existing database read-only.
+
 ## Neovim
 
 This repository doubles as a native Lua plugin (Neovim 0.11+, tested on 0.12.6). Build the executable once. The editor uses [read-only IPC over stdio](docs/ipc.md). The editor and CLI can share an existing database. No TUI, LSP, Lua dependencies or network service are needed. The standalone CLI still works without Neovim.

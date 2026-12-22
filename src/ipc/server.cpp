@@ -1,6 +1,7 @@
 #include "semgraph/filter.hpp"
 #include "semgraph/ipc.hpp"
 #include <iostream>
+#include <limits>
 #include <llvm/Support/JSON.h>
 #include <stdexcept>
 namespace semgraph {
@@ -10,6 +11,33 @@ struct Error {
   int code;
   std::string message;
 };
+constexpr size_t maxFrame = 1024 * 1024;
+void checkDepth(std::string_view input) {
+  // The protocol uses flat parameter objects. Keep deeply nested input
+  // away from the recursive JSON parser, including for unknown fields.
+  int depth = 0;
+  bool quoted = false, escaped = false;
+  for (char c : input) {
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (quoted && c == '\\') {
+      escaped = true;
+      continue;
+    }
+    if (c == '"') {
+      quoted = !quoted;
+      continue;
+    }
+    if (quoted)
+      continue;
+    if ((c == '[' || c == '{') && ++depth > 32)
+      throw Error{-32600, "Request nesting exceeds 32"};
+    if ((c == ']' || c == '}') && --depth < 0)
+      throw Error{-32700, "Parse error"};
+  }
+}
 Object position(const Position &p) {
   return Object{{"file", p.file}, {"line", p.line}, {"column", p.column}};
 }
@@ -57,6 +85,18 @@ int number(const Object &p, const char *name, int fallback, int max) {
   return int(*n);
 }
 Value dispatch(const Query &q, llvm::StringRef method, const Object &p) {
+  if (method == "capabilities") {
+    Array methods;
+    for (auto m : {"capabilities", "stats", "symbols", "symbol", "at", "relations", "flow"})
+      methods.push_back(m);
+    return Object{{"protocol", 1},
+                  {"methods", std::move(methods)},
+                  {"maxLimit", 500},
+                  {"maxDepth", 32},
+                  {"maxRequestBytes", int64_t(maxFrame)}};
+  }
+  if (method == "symbol")
+    return symbol(q.symbol(resolveSymbol(q, field(p, "symbol"))).value());
   if (method == "stats") {
     auto stats = q.stats();
     return Object{{"protocol", 1},
@@ -153,13 +193,28 @@ Value dispatch(const Query &q, llvm::StringRef method, const Object &p) {
 }
 } // namespace
 void serve(const Query &q, std::istream &in, std::ostream &out) {
-  for (std::string line; std::getline(in, line);) {
+  std::vector<char> frame(maxFrame + 2);
+  while (out && in.good()) {
+    in.getline(frame.data(), frame.size());
+    if (in.bad() || !in.gcount())
+      break;
+    bool tooLong = in.fail();
+    size_t bytes = in.gcount();
+    if (tooLong) {
+      in.clear();
+      in.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+    } else if (!in.eof())
+      --bytes;
+    llvm::StringRef line(frame.data(), bytes);
     Object reply{{"jsonrpc", "2.0"}, {"id", nullptr}};
     auto fail = [&](int code, std::string msg) {
       reply["error"] = Object{{"code", code}, {"message", llvm::json::fixUTF8(msg)}};
     };
     bool notify = false;
     try {
+      if (tooLong || bytes > maxFrame)
+        throw Error{-32600, "Request exceeds 1 MiB"};
+      checkDepth(line);
       auto parsed = parse(line);
       if (!parsed) {
         llvm::consumeError(parsed.takeError());

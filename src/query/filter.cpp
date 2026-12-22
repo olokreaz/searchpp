@@ -135,15 +135,22 @@ RelationFilter parseRelationFilter(std::string_view text, size_t limit) {
 std::string resolveSymbol(const Query &query, const std::string &nameOrId) {
   if (query.symbol(nameOrId))
     return nameOrId;
-  auto candidates = query.search({.text = nameOrId, .limit = 0, .includeFlow = true});
-  std::erase_if(candidates, [&](const Symbol &s) { return s.name != nameOrId; });
+  if (nameOrId.empty())
+    throw std::invalid_argument("Expected a non-empty symbol ID or name");
+  constexpr size_t maxCandidates = 32;
+  auto candidates = query.named(nameOrId, maxCandidates + 1);
   if (candidates.size() == 1)
     return candidates.front().id;
   if (candidates.empty())
     throw std::invalid_argument("Unknown symbol: " + nameOrId);
   std::string message = "Ambiguous symbol: " + nameOrId + ". Choose an ID:";
+  bool more = candidates.size() > maxCandidates;
+  if (more)
+    candidates.resize(maxCandidates);
   for (const auto &candidate : candidates)
     message += "\n  " + candidate.id + "  " + candidate.type;
+  if (more)
+    message += "\n  More matches. Narrow the symbols query.";
   throw std::invalid_argument(message);
 }
 
@@ -152,6 +159,11 @@ std::vector<Edge> matchingRelations(const Query &query, const std::string &ancho
   if (filter.direction && *filter.direction != direction)
     return {};
   auto options = filter.edges;
+  // A virtual target may only exist after override expansion. All other
+  // endpoint filters can run inside SQLite before ORDER BY and LIMIT.
+  if (options.kind != "Calls" || !options.expandVirtual ||
+      (options.potential && !*options.potential))
+    return query.rawEdges(anchor, direction, options, &filter);
   bool targetFilter =
       !filter.target.empty() || !filter.targetKind.empty() || !filter.targetType.empty();
   if (targetFilter || !filter.context.empty())
